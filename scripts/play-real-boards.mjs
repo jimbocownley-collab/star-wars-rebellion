@@ -24,7 +24,17 @@ const j = (p) => JSON.parse(readFileSync(join(ROOT, 'assets', p), 'utf8'));
 const catalog = buildCatalog({ systems: j('systems.json'), adjacency: j('adjacency.json'), leaders: j('leaders.json'), actions: j('actions.json'), missions: j('missions.json'), objectives: j('objectives.json'), tactics: j('tactics.json'), probes: j('probes.json') });
 const phases = await import('../src/engine/phases.ts');
 const mcts = MCTS ? await import('../src/play/mctsAI.ts') : null;
-if (mcts) for (const side of ['Rebel', 'Empire']) AI.setCommandPolicyOverride(side, (g, sd) => mcts.mctsCommandStep(g, sd));
+// --rebel / --empire "budget=192,horizonRounds=4,honest=1,assign=1" configure one side's search.
+const sideCfg = (k) => Object.fromEntries((arg(k, '') || '').split(',').filter(Boolean).map((p) => { const [a, v] = p.split('='); return [a, a === 'honest' || a === 'assign' ? v === '1' : Number(v)]; }));
+const timing = { Rebel: { ms: 0, n: 0 }, Empire: { ms: 0, n: 0 } };
+if (mcts) for (const side of ['Rebel', 'Empire']) {
+  const { assign, ...cfg } = sideCfg(side === 'Rebel' ? '--rebel' : '--empire');
+  AI.setCommandPolicyOverride(side, (g, sd) => { const t = Date.now(); const r = mcts.mctsCommandStep(g, sd, cfg); timing[sd].ms += Date.now() - t; timing[sd].n++; return r; });
+  if (assign) AI.setAssignmentPolicyOverride(side, (g, sd) => {
+    const plan = mcts.searchAssignment(g, sd, cfg);
+    return !!plan && mcts.commitAssignment(g, sd, plan);
+  });
+}
 const boards = []; const seen = new Set();
 for (const f of readdirSync(join(ROOT, 'logs')).filter((x) => x.endsWith('.json')).sort()) {
   try {
@@ -56,4 +66,5 @@ for (const [i, b] of use.entries()) {
   if (arg('--out', null)) writeFileSync(arg('--out'), JSON.stringify(rows));
 }
 const n = rows.length, avg = (g) => (rows.reduce((a, r) => a + g(r), 0) / n).toFixed(2);
+if (mcts) console.log('ms per decision', Object.entries(timing).map(([k, v]) => `${k} ${Math.round(v.ms / Math.max(1, v.n))}`).join('  '));
 console.log(`boards ${n}  reputation gained ${avg((r) => r.rep)}  per round ${avg((r) => r.rep / Math.max(1, r.end - TURN + 1))}  rounds lasted ${avg((r) => r.end - TURN)}  base found ${rows.filter((r) => r.found !== null).length}  captured ${rows.filter((r) => r.winner === 'Empire').length}  Rebel won ${rows.filter((r) => r.winner === 'Rebel').length}  unfinished ${rows.filter((r) => !r.winner).length}`);

@@ -1118,7 +1118,11 @@ function huntStyleActive(): boolean {
   return empireStyle() === 'hunt';
 }
 
+let _empireStyle: string | null = null; // read once: asked on every mission score
 function empireStyle(): string {
+  return (_empireStyle ??= readEmpireStyle());
+}
+function readEmpireStyle(): string {
   try {
     const g = globalThis as { location?: { search?: string } };
     const q = g.location?.search ? new URLSearchParams(g.location.search).get('empire') : null;
@@ -1399,7 +1403,7 @@ function missionSituationalAdjust(G: GameState, missionId: string, side: Side, a
   // SWR_REBEL_CYCLE: dig for better objectives when fewer than two held ones
   // are at least half done.
   if (side === 'Rebel' && (missionId === 'infiltration' || missionId === 'covert-operation')
-      && strategyLever('SWR_REBEL_CYCLE', '0') === '1') {
+      && REBEL_CYCLE) {
     const close = (G.rebel.objectiveHand ?? []).filter((id) => {
       const p = engineTry(() => objectiveProgress(G, id), null);
       return !!p && p.need > 0 && p.have / p.need >= 0.5;
@@ -2830,7 +2834,7 @@ export function rebelMissionTargetScore(
     s += specOpsHere ? -3 : 4;
     // SWR_REBEL_SHIELD_BASE: a marker next to the hidden base stops the Empire
     // deploying there.
-    if (strategyLever('SWR_REBEL_SHIELD_BASE', '1') === '1' && !sysState?.sabotage
+    if (REBEL_SHIELD_BASE && !sysState?.sabotage
         && sysState?.loyalty !== 'rebel' && !sysDef.isRemote && G.rebelBaseSystemId
         && (G.catalog.adjacency[G.rebelBaseSystemId] ?? []).includes(targetSysId)) {
       s += 8;
@@ -3584,9 +3588,40 @@ export function __testPlanAssignment(
   return planAssignment(G, side);
 }
 
-function planAssignment(G: GameState, side: Side): Array<{ missionId: string; leaderIds: LeaderId[] }> {
+export type AssignmentPlan = Array<{ missionId: string; leaderIds: LeaderId[] }>;
+
+/** Pluggable Assignment policy, the twin of setCommandPolicyOverride: returns
+ *  true once it has assigned its leaders AND ended the side's assignment. */
+const assignmentPolicyOverride: Partial<Record<Side, (G: GameState, side: Side) => boolean>> = {};
+export function setAssignmentPolicyOverride(side: Side, policy: ((G: GameState, side: Side) => boolean) | null): void {
+  if (policy) assignmentPolicyOverride[side] = policy;
+  else delete assignmentPolicyOverride[side];
+}
+
+/** The rules' own line-up first, then variations on it: leave out each mission
+ *  (its leader takes the next best job), or keep the last one or two leaders
+ *  back to answer the opponent. */
+export function assignmentCandidates(G: GameState, side: Side): AssignmentPlan[] {
+  const base = planAssignment(G, side);
+  const out: AssignmentPlan[] = [];
+  const seen = new Set<string>();
+  const add = (p: AssignmentPlan) => {
+    const key = p.map((e) => `${e.missionId}:${[...e.leaderIds].sort().join('+')}`).sort().join('|');
+    if (!seen.has(key)) { seen.add(key); out.push(p); }
+  };
+  add(base);
+  if (base.length > 1) add(base.slice(0, -1));
+  if (base.length > 2) add(base.slice(0, -2));
+  for (const e of base) {
+    add(planAssignment(G, side, new Set([e.missionId])));
+    if (base.length > 1) add(base.filter((x) => x !== e));
+  }
+  return out;
+}
+
+function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): AssignmentPlan {
   const f = side === 'Rebel' ? G.rebel : G.empire;
-  const hand = [...f.missionHand];
+  const hand = f.missionHand.filter((m) => !skip?.has(m));
   if (f.leaderPool.length === 0 || hand.length === 0) return [];
   // Same base-distance map bestCommandAction builds, so the reveal scores we
   // predict here match the ones the Command phase will compute.
@@ -7069,6 +7104,14 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       // Plan the full Assignment phase; execute one assignment per call.
       // Re-plans every call so the latest state (including action-card
       // recruits, leader captures, etc.) is reflected.
+      const assignOverride = assignmentPolicyOverride[side];
+      if (assignOverride) {
+        try {
+          if (assignOverride(G, side)) return true;
+        } catch (e) {
+          console.warn('[ai] assignment policy override threw; falling back', e);
+        }
+      }
       const plan = planAssignment(G, side);
       const f = side === 'Rebel' ? G.rebel : G.empire;
       for (const entry of plan) {
@@ -7796,6 +7839,8 @@ const REBEL_MISSION_BIAS: Record<string, number> = (() => {
   return out;
 })();
 
+const REBEL_CYCLE = strategyLever('SWR_REBEL_CYCLE', '0') === '1';
+const REBEL_SHIELD_BASE = strategyLever('SWR_REBEL_SHIELD_BASE', '1') === '1';
 const HUNT_RESERVE = Number(strategyLever('SWR_HUNT_RESERVE', '1'));
 const HUNT_PROBE = Number(strategyLever('SWR_HUNT_PROBE', '5'));
 

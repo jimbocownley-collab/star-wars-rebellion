@@ -33,6 +33,9 @@ process.env.SWR_REBEL_PLAN_LEAF ??= '0';
 process.env.SWR_REBEL_PLAN ??= '0';
 process.env.SWR_EMPIRE_FINISH ??= '0';
 
+// These controls need the old search, whose rollouts replay the live dice.
+process.env.SWR_MCTS_HONEST ??= '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

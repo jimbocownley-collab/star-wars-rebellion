@@ -15,6 +15,9 @@
 // still available, a below-floor activation by the LAST pool leader waits.
 //
 // Run: node scripts/test-reserve-leader-834.mjs
+// These controls need the old search, whose rollouts replay the live dice.
+process.env.SWR_MCTS_HONEST ??= '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

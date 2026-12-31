@@ -12,7 +12,7 @@
 import { loadAllForEngine } from '../data/loadAssets';
 import { buildCatalog } from '../engine/setup';
 import { decode } from '../engine/codec';
-import { searchMctsCommand, setPostRevealHeuristic } from './mctsAI';
+import { BROWSER_SEARCH, searchAssignment, searchMctsCommand, setPostRevealHeuristic } from './mctsAI';
 import { setRankerEnabled, setRankerFinal } from './candidateRanker';
 import type { GameCatalog, Side } from '../engine/types';
 
@@ -20,17 +20,17 @@ let catalogPromise: Promise<GameCatalog> | null = null;
 const getCatalog = (): Promise<GameCatalog> =>
   (catalogPromise ??= loadAllForEngine().then((d) => buildCatalog(d)));
 
-interface SearchRequest { id: number; codec: string; side: Side; flags?: { ranker?: boolean; rankerFinal?: number | 'visits'; postReveal?: boolean } }
+interface SearchRequest { id: number; codec: string; side: Side; /** The round's leader line-up instead of a Command move. */ assign?: boolean; flags?: { ranker?: boolean; rankerFinal?: number | 'visits'; postReveal?: boolean } }
 
 self.onmessage = async (ev: MessageEvent<SearchRequest>) => {
-  const { id, codec, side, flags } = ev.data;
+  const { id, codec, side, assign, flags } = ev.data;
   try {
     setRankerEnabled(!!flags?.ranker); // main-thread flags the worker cannot read itself
     setRankerFinal(flags?.rankerFinal ?? 0);
     setPostRevealHeuristic(!!flags?.postReveal);
     const catalog = await getCatalog();
     const G = decode(codec, catalog);
-    const result = searchMctsCommand(G, side);
+    const result = assign ? searchAssignment(G, side, BROWSER_SEARCH) : searchMctsCommand(G, side, BROWSER_SEARCH);
     (self as unknown as Worker).postMessage({ id, ok: true, result });
   } catch (e) {
     (self as unknown as Worker).postMessage({ id, ok: false, error: String(e) });

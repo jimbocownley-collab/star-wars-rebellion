@@ -8,7 +8,7 @@ import { UNIT_IMAGE, groupByType, groupTypeIds, getUnitStyle, setUnitStyle, next
 import { capturePageScreenshot, screenshotAutoCaptureSafe } from './screenshot';
 import { missionTargets, missionLeaderTargets, missionRevealIsPointless, missionPointlessReason, deathStarProjectAvailable } from '../engine/missionTargets';
 import { answerOf, answerText, baseAnswers, ruledOutByAnswers, type BaseAnswer } from '../engine/baseAnswers';
-import { stepOnce as aiStepOnce, setCommandPolicyOverride } from './randomAI';
+import { stepOnce as aiStepOnce, setCommandPolicyOverride, setAssignmentPolicyOverride, type AssignmentPlan } from './randomAI';
 import { buildV2GameLog, buildOnlineGameLog, buildId } from './logFormat';
 import { buildReadableLog, type LogVisibility, type ExportChatMessage } from './logExport';
 import { stampLogFrom } from '../engine/log';
@@ -20,7 +20,7 @@ import { deployUndoDepth as engineDeployUndoDepth } from '../engine/phases';
 import { PLANNER_ENABLED, HUNT_OCCUPY_ENABLED } from './empirePlanner';
 import { SABOTAGE_CLEAR_BUMP, MISSION_ODDS_GATE, BUILD_YIELD_TARGETING } from './randomAI';
 import { evalCommandStepDeep } from './boardEval';
-import { mctsCommandStep, commitMctsCommand, MCTS_ENABLED, MCTS_REBEL_ENABLED, POSTREVEAL_HEURISTIC, type MctsSearchResult } from './mctsAI';
+import { mctsCommandStep, commitMctsCommand, commitAssignment, ASSIGN_SEARCH, SEARCH_WATCHDOG_MS, MCTS_ENABLED, MCTS_REBEL_ENABLED, POSTREVEAL_HEURISTIC, type MctsSearchResult } from './mctsAI';
 import { recordPlay, recordFinish } from 'digital-boardgame-framework';
 import { TERRITORIES, territoryFill } from '../data/territories';
 import {
@@ -943,7 +943,7 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
         if (aiWaitingRef.current) {
           const waitedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now())
             - aiWaitingSinceRef.current;
-          if (waitedMs < 20_000) break;
+          if (waitedMs < SEARCH_WATCHDOG_MS) break;
           console.warn('[mcts-bridge] worker reply lost after', Math.round(waitedMs), 'ms — recovering synchronously');
           aiWaitingRef.current = false;
           mctsPendingRef.current = null;
@@ -1381,7 +1381,7 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
   // SYNCHRONOUS search when Workers are unavailable, the state isn't cleanly
   // encodable, the worker errors, or a search exceeds the watchdog.
   const mctsWorkerRef = useRef<Worker | null>(null);
-  const mctsPendingRef = useRef<{ key: string; done: boolean; result: MctsSearchResult | null; t0: number } | null>(null);
+  const mctsPendingRef = useRef<{ key: string; done: boolean; result: MctsSearchResult | AssignmentPlan | null; t0: number } | null>(null);
   // Monotonic request id. A reply whose id isn't the CURRENT request is a
   // late/orphaned answer to a decision we already abandoned — dropping it
   // stops a stale search from being committed onto a different board.
@@ -1419,7 +1419,7 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
           // variable shipped a bundle with no worker chunk. Main-thread flags
           // the worker cannot read itself travel in the search message instead.
           const w = new Worker(new URL('./mctsWorker.ts', import.meta.url), { type: 'module' });
-          w.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; result?: MctsSearchResult | null; error?: string }>) => {
+          w.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; result?: MctsSearchResult | AssignmentPlan | null; error?: string }>) => {
             if (ev.data.id !== mctsReqIdRef.current) {
               console.log('[mcts-bridge] dropping stale worker reply', ev.data.id);
               return;
@@ -1459,11 +1459,11 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
         mctsPendingRef.current = null;
         console.log('[mcts-bridge] commit', key, p.result ? 'result' : 'null');
         if (!p.result) return false; // search declined/failed → heuristic
-        return commitMctsCommand(g, s, p.result);
+        return commitMctsCommand(g, s, p.result as MctsSearchResult);
       }
       if (p && p.key === key && !p.done) {
         // In flight. Watchdog: a lost worker reply must not strand the game.
-        if (Date.now() - p.t0 > 20_000) {
+        if (Date.now() - p.t0 > SEARCH_WATCHDOG_MS) {
           console.warn('[mcts-bridge] watchdog — sync fallback', key);
           mctsPendingRef.current = null;
           aiWaitingRef.current = false;
@@ -1486,11 +1486,46 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
       aiWaitingSinceRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now());
       return true; // "thinking" — loop pauses until the worker replies
     };
+    // The Rebel's leader line-up for the round, searched in the same worker.
+    // Any trouble (no worker, no reply in time, no better line-up) returns
+    // false and the rules assign the leaders, exactly as before.
+    let assignTried = '';
+    const bridgedAssignment = (g: GameState, s: Side): boolean => {
+      const key = `assign:${g.timeMarker}:${g.turnLog.length}`;
+      if (assignTried === key || (g.rebel.leadersOnMissions ?? []).length > 0) return false;
+      const p = mctsPendingRef.current;
+      if (p && p.key === key) {
+        if (p.done) {
+          mctsPendingRef.current = null;
+          assignTried = key;
+          return p.result ? commitAssignment(g, s, p.result as AssignmentPlan) : false;
+        }
+        if (Date.now() - p.t0 > SEARCH_WATCHDOG_MS) {
+          mctsPendingRef.current = null;
+          aiWaitingRef.current = false;
+          killWorker();
+          assignTried = key;
+          return false;
+        }
+        aiWaitingRef.current = true;
+        return true;
+      }
+      if (g.pendingChoice) return false;
+      const w = getWorker();
+      if (!w || !canEncode(g)) { assignTried = key; return false; }
+      mctsPendingRef.current = { key, done: false, result: null, t0: Date.now() };
+      w.postMessage({ id: ++mctsReqIdRef.current, codec: encode(g), side: s, assign: true });
+      aiWaitingRef.current = true;
+      aiWaitingSinceRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      return true;
+    };
+    if (MCTS_REBEL_ENABLED && ASSIGN_SEARCH) setAssignmentPolicyOverride('Rebel', bridgedAssignment);
     if (MCTS_ENABLED) setCommandPolicyOverride('Empire', bridgedPolicy);
     if (MCTS_REBEL_ENABLED) setCommandPolicyOverride('Rebel', bridgedPolicy);
     return () => {
       if (MCTS_ENABLED) setCommandPolicyOverride('Empire', null);
       if (MCTS_REBEL_ENABLED) setCommandPolicyOverride('Rebel', null);
+      setAssignmentPolicyOverride('Rebel', null);
       killWorker();
       mctsKillRef.current = null;
       mctsPendingRef.current = null;

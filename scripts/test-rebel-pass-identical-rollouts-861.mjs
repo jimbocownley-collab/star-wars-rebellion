@@ -15,6 +15,9 @@
 // fault, (b) that each lever removes it, and (c) that the default build plays on.
 //
 // Run: node scripts/test-rebel-pass-identical-rollouts-861.mjs
+// These controls need the old search, whose rollouts replay the live dice.
+process.env.SWR_MCTS_HONEST ??= '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

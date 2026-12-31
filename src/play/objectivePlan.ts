@@ -115,7 +115,9 @@ export function rebelPlanValue(G: GameState): number {
 export function planGain(G: GameState, sid: SystemId, change: 'loyalty' | 'sabotage'): number {
   const ss = G.map.systems[sid];
   if (!ss) return 0;
-  const list = plannedObjectives(G);
+  // A sabotage marker moves only Cut Supply Lines; skip the rest.
+  const list = plannedObjectives(G).filter((o) => (change === 'sabotage') === o.id.startsWith('cut-supply-lines'));
+  if (!list.length) return 0;
   const total = () => {
     let v = 0;
     for (const { id, weight } of list) {

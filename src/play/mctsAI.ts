@@ -35,7 +35,7 @@
 import type { GameState, Side, SystemId } from '../engine/types';
 import * as phases from '../engine/phases';
 import { log as logEvent } from '../engine/log';
-import { bestCommandAction, tryCommandAction, stepOnce } from './randomAI';
+import { bestCommandAction, tryCommandAction, stepOnce, assignmentCandidates, type AssignmentPlan } from './randomAI';
 import { rankCandidates, rankerPriors, RANKER_PRIOR_W, RANKER_TOPK, getRankerFinal } from './candidateRanker';
 import { evaluate, leafEvaluate } from './boardEval';
 import { rebelPlanValue } from './objectivePlan';
@@ -113,6 +113,15 @@ const REBEL_PLAN_LEAF: number = (() => {
   return 4;
 })();
 
+/** SWR_ASSIGN_SEARCH: search the Rebel's line-up at the start of the round. */
+export const ASSIGN_SEARCH: boolean = envInt('SWR_ASSIGN_SEARCH', 0) === 1;
+/** The browser's search: as many rollouts as fit in 15 seconds, up to 240. On
+ *  archived positions the pick keeps improving to there (docs/ab-levers.md). */
+export const BROWSER_SEARCH: Partial<MctsConfig> = { budget: 240, msCap: 15_000 };
+/** How long the browser waits for a search before falling back. Well
+ *  above the search's own cap. */
+export const SEARCH_WATCHDOG_MS = 45_000;
+
 function envInt(name: string, dflt: number): number {
   try {
     const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
@@ -135,6 +144,11 @@ export interface MctsConfig {
   ucbC: number;
   /** Wall-clock safety cap per decision, ms. */
   msCap: number;
+  /** Fresh dice and unseen-card order for every rollout. Without it a rollout
+   *  rolls the REAL upcoming dice, so the search knows which missions succeed. */
+  honest: boolean;
+  /** Benches: return every rollout's value with the result. */
+  keepValues?: boolean;
 }
 
 export function defaultConfig(): MctsConfig {
@@ -150,6 +164,7 @@ export function defaultConfig(): MctsConfig {
     maxDets: envInt('SWR_MCTS_DETS', 8),
     ucbC: 0.7,
     msCap: envInt('SWR_MCTS_MS', 8000),
+    honest: envInt('SWR_MCTS_HONEST', 1) === 1,
   };
 }
 
@@ -194,7 +209,8 @@ function cloneState(G: GameState): GameState {
   const { catalog, turnLog, ...rest } = G;
   const c = structuredClone(rest) as GameState;
   c.catalog = catalog;
-  c.turnLog = structuredClone(turnLog.filter((e) => e.kind !== 'state'));
+  // Entries are never edited once written, so the clone can share them.
+  c.turnLog = turnLog.filter((e) => e.kind !== 'state');
   c.ephemeralSearchClone = true;
   return c;
 }
@@ -457,6 +473,78 @@ function determinize(c: GameState, sampled: SystemId, pidBySystem: Map<string, s
 // Rollout + leaf evaluation.
 // ---------------------------------------------------------------------------
 
+/** Replace what the player cannot know about the future: the dice to come, and
+ *  the order of the undrawn mission and objective cards (objectives stay in
+ *  stage order). `k` is the rollout index, so the k-th rollout of every option
+ *  shares its luck and options are compared like for like. */
+function hideFuture(c: GameState, liveState: number, k: number): void {
+  c.rng = { state: (Math.imul((liveState ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(k + 1, 0x85ebca6b)) >>> 0 };
+  let s = (c.rng.state ^ 0x51ed270b) >>> 0;
+  const next = (n: number): number => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return Math.floor((s / 4294967296) * n);
+  };
+  const shuffle = (a: string[], from: number, to: number): void => {
+    for (let i = to - 1; i > from; i--) { const j = from + next(i - from + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  };
+  for (const f of [c.rebel, c.empire]) shuffle(f.missionDeck, 0, f.missionDeck.length);
+  const od = c.rebel.objectiveDeck ?? [];
+  for (let i = 0; i < od.length;) {
+    let j = i + 1;
+    while (j < od.length && od[j].slice(-1) === od[i].slice(-1)) j++;
+    shuffle(od, i, j);
+    i = j;
+  }
+}
+
+/** Search the round's leader line-up: play each candidate line-up forward with
+ *  the same luck and keep the rules' own unless another is clearly better.
+ *  Rebel only: it assigns first, so nothing hidden has been committed yet. */
+export function searchAssignment(G: GameState, side: Side, cfg?: Partial<MctsConfig>): AssignmentPlan | null {
+  if (searching || side !== 'Rebel' || G.phase !== 'Assignment' || G.currentPlayer !== side) return null;
+  if (G.pendingChoice || G.isGameOver || (G.rebel.leadersOnMissions ?? []).length > 0) return null;
+  const conf = { ...defaultConfig(), ...cfg };
+  const plans = assignmentCandidates(G, side).slice(0, 10);
+  if (plans.length < 2) return null;
+  const rows = plans.map((p) => ({ p, vals: [] as number[], dead: false }));
+  const t0 = Date.now();
+  const per = Math.max(6, Math.floor(conf.budget / plans.length));
+  for (let k = 0; k < per; k++) {
+    if (Date.now() - t0 > conf.msCap) break;
+    for (const r of rows) {
+      if (r.dead) continue;
+      const c = cloneState(G);
+      hideFuture(c, G.rng.state, k);
+      searching = true;
+      try {
+        if (commitAssignment(c, side, r.p)) rollout(c, conf.horizonRounds);
+        else r.dead = true;
+      } catch { r.dead = true; } finally { searching = false; }
+      if (!r.dead) r.vals.push(leafValue(c, side));
+    }
+  }
+  const base = rows[0];
+  if (base.dead || base.vals.length < 2) return null;
+  let best = base, bestGain = 0;
+  for (const r of rows.slice(1)) {
+    if (r.dead) continue;
+    const n = Math.min(r.vals.length, base.vals.length);
+    const d = Array.from({ length: n }, (_, i) => r.vals[i] - base.vals[i]);
+    const m = d.reduce((a, x) => a + x, 0) / n;
+    const se = Math.sqrt(d.reduce((a, x) => a + (x - m) ** 2, 0) / Math.max(1, n - 1) / n);
+    if (m > Math.max(0.005, 1.5 * se) && m > bestGain) { best = r; bestGain = m; }
+  }
+  return best.p;
+}
+
+/** Assign a whole line-up and end the side's assignment. */
+export function commitAssignment(G: GameState, side: Side, plan: AssignmentPlan): boolean {
+  for (const e of plan) {
+    if (!phases.assignLeader(G, side, e.missionId, e.leaderIds).ok) return false;
+  }
+  return phases.skipAssignment(G, side).ok;
+}
+
 /** Play the clone forward with the heuristic (both sides) until game end or
  *  the horizon. Mirrors the tournament driver's step loop. */
 function rollout(c: GameState, horizonRounds: number): void {
@@ -514,6 +602,8 @@ export interface MctsSearchResult {
   /** Ready-to-log 'ai-decision' payload; null for the single-candidate
    *  shortcut (which never logged a trace). */
   trace: Record<string, unknown> | null;
+  /** Every option tried, with its mean value (for benches). */
+  arms?: Array<{ action: ReturnType<typeof bestCommandAction>[number]; n: number; mean: number; values?: number[] }>;
 }
 
 /** Determinized flat-MC Command decision for `side` (built for the Empire; the
@@ -685,7 +775,7 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
   // `sumsq` exists only so an arm can report its own measurement error to the
   // pass guard below — a mean with no spread attached cannot say whether it
   // beat the field or beat the dice.
-  const arms = candidates.map((a) => ({ a, n: 0, sum: 0, sumsq: 0, dead: false }));
+  const arms = candidates.map((a) => ({ a, n: 0, sum: 0, sumsq: 0, dead: false, vals: [] as number[] }));
   const dbg = envDebug();
   const dbgOutcomes = new Map<(typeof arms)[number], { win: number; loss: number; cut: number; endTM: number }>();
   const totalBudget = Math.max(arms.length, conf.budget);
@@ -725,7 +815,8 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
     // rollout of every arm still shares its dice (common random numbers hold)
     // while successive pulls differ. It touches EVERY single-world decision,
     // so it stays off until a tournament screen says which way it moves wins.
-    if (envInt('SWR_MCTS_RESEED', 0) === 1) {
+    if (conf.honest) hideFuture(c, G.rng.state, arm.n);
+    else if (envInt('SWR_MCTS_RESEED', 0) === 1) {
       c.rng = { state: (Math.imul((G.rng.state ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(arm.n + 1, 0x85ebca6b)) >>> 0 };
     }
     let ok = false;
@@ -743,6 +834,7 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
     arm.n++;
     arm.sum += lv;
     arm.sumsq += lv * lv;
+    if (conf.keepValues) arm.vals.push(lv);
     pulls++;
     if (dbg) {
       const d = (dbgOutcomes.get(arm) ?? { win: 0, loss: 0, cut: 0, endTM: 0 });
@@ -945,9 +1037,10 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
     }
   }
 
-  // PASS RECHECK (#861). See SWR_PASS_RECHECK above passRecheck().
+  // PASS RECHECK (#861). See SWR_PASS_RECHECK above passRecheck(). Honest
+  // rollouts already vary the dice, which is all the recheck was for.
   let recheck: PassRecheck | null = null;
-  if (chosen.kind === 'pass' && side === 'Rebel' && worlds.length === 1 && envInt('SWR_PASS_RECHECK', PASS_RECHECK_DEFAULT) === 1) {
+  if (!conf.honest && chosen.kind === 'pass' && side === 'Rebel' && worlds.length === 1 && envInt('SWR_PASS_RECHECK', PASS_RECHECK_DEFAULT) === 1) {
     recheck = passRecheck(G, side, worlds[0], pidBySystem, chosen,
       alive.map((x) => x.a).filter((x) => x.kind === 'reveal'), conf, refWeight);
     if (recheck?.pick) {
@@ -977,6 +1070,7 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
   };
   return {
     chosen,
+    arms: arms.filter((x) => x.n > 0).map((x) => ({ action: x.a, n: x.n, mean: x.sum / x.n, ...(conf.keepValues ? { values: x.vals } : {}) })),
     trace: {
       policy: 'mcts',
       chose: brief(chosen),

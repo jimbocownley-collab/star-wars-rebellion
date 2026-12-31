@@ -421,3 +421,33 @@ From these boards the earlier `SWR_REBEL_PLAN` made no measurable difference
 
 `SWR_EMPIRE_STYLE=hunt` on human-Rebel boards: captures 43 -> 62 on the even half
 but 37 -> 37 on the odd. Not confirmed; stays opt-in.
+
+### Honest search and 15-second thinking (2026-12-31, `ai-improvements`)
+
+Rollouts used to inherit the live dice, so the search knew which rolls were
+coming: over 6 seeds, 36 of 36 opposed mission rolls were predicted exactly.
+The Rebel's search (one world) also replayed the same rollout on every pull.
+
+| Lever | Default | Result |
+|---|---|---|
+| `SWR_MCTS_HONEST` | on (`=0` old) | Fresh dice, mission-deck and same-stage objective order per rollout index. |
+| `BROWSER_SEARCH` | 240 rollouts / 15 s | Worker only; node keeps 64. |
+| `SWR_ASSIGN_SEARCH` | off | Search over the Rebel's assignment line-ups. 28 paired boards: reputation -0.07 (SE 0.36), captures 9 vs 7. |
+
+`scripts/search-regret.mjs` scores every option at archived round 2-6 positions
+with 600 rollouts; regret is points of win chance lost by the pick (0-100).
+Budgets are resampled from the same rollouts, so large budgets are flattered.
+
+| Pick | Rebel (30 positions) | Empire (31) |
+|---|---|---|
+| Random option | 5.77 | 3.06 |
+| Old search, 64, sees dice | 4.28 | 1.99 |
+| Honest, 64 | 2.57 | 1.55 |
+| Honest, 192 | 1.65 | 1.00 |
+| Honest, 256 | 1.52 | 0.94 |
+
+Full games (Rebel under test, horizon 2, 46 paired boards): old (sees dice) vs
+honest 48: reputation 4.13 vs 4.02 (SE 0.29), captures 14 vs 10. No clear
+difference. The 240-rollout setting has not been played out in full games.
+
+The rollouts still contain the opponent's real hand and face-down missions.
