@@ -14,7 +14,7 @@ const t = { n: 0, objectives: 0, stage1: 0, firstObj: 0, gotObj: 0, hidden5: 0,
 for (const f of files) {
   const d = JSON.parse(readFileSync(join(dir, f), 'utf-8'));
   t.n++;
-  const plays = d.log.filter((e) => e.kind === 'play-objective' || e.kind === 'objective-played');
+  const plays = d.log.filter((e) => e.kind === 'play-objective' || e.kind === 'objective-played' || e.kind === 'death-star-plans-success');
   t.objectives += plays.length;
   t.stage1 += plays.filter((e) => String(e.payload?.objectiveId).endsWith('-1')).length;
   if (plays.length) { t.gotObj++; t.firstObj += plays[0].turn; }
