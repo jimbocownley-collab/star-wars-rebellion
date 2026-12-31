@@ -1130,7 +1130,7 @@ function empireStyle(): string {
 function empireReserveLeaders(pool: number): number {
   const base = EMPIRE_CALIB ? Math.max(EMPIRE_RESERVE_LEADERS, Math.round(pool * 0.56)) : EMPIRE_RESERVE_LEADERS;
   // "Hunt" keeps one more leader free to move fleets around the map.
-  return huntStyleActive() ? base + 1 : base;
+  return huntStyleActive() ? base + HUNT_RESERVE : base;
 }
 
 /** Static-ish strategic value of attempting a mission, before situational
@@ -1241,7 +1241,7 @@ function missionBaseValue(missionId: string, side: Side): number {
   const table = side === 'Empire' ? empireValues : rebelValues;
   const ov = MISSION_VALUE_OVERRIDE[side];
   if (ov && missionId in ov) return ov[missionId];
-  return table[missionId] ?? 5;
+  return (table[missionId] ?? 5) + (side === 'Rebel' ? REBEL_MISSION_BIAS[missionId] ?? 0 : 0);
 }
 
 /** Calibration hook (scripts/calibrate-assignment-values.mjs): replace base
@@ -1394,7 +1394,7 @@ function missionSituationalAdjust(G: GameState, missionId: string, side: Side, a
   if (side === 'Empire' && huntStyleActive()
       && ['gather-intel', 'research-and-development', 'probe-droid-initiative',
         'long-range-probe', 'homing-beacon', 'intercept-transmissions'].includes(missionId)) {
-    adj += 5;
+    adj += HUNT_PROBE;
   }
   // SWR_REBEL_CYCLE: dig for better objectives when fewer than two held ones
   // are at least half done.
@@ -1957,7 +1957,8 @@ function oddsAdjustedRevealScore(
   leaderIds: LeaderId[], revealScore: number,
 ): number {
   if (!MISSION_ODDS_GATE || revealScore <= 0) return revealScore;
-  return revealScore * missionAttemptOdds(G, side, missionId, targetSysId, leaderIds);
+  const p = missionAttemptOdds(G, side, missionId, targetSysId, leaderIds);
+  return revealScore * (LONG_ODDS && side === 'Rebel' && p < 0.5 ? p * p : p);
 }
 
 /** Strategic worth of DESTROYING one enemy unit, for the "destroy up to N
@@ -2765,8 +2766,9 @@ export function rebelMissionTargetScore(
     // moves nothing and is pure waste.
     const baseGround = (G.map.rebelBaseSpace?.units ?? []).filter(
       (u) => u.side === 'Rebel' && G.catalog.unitTypes[u.typeId]?.theater === 'ground').length;
-    if (baseGround === 0) return s - 60;
-    const landing = Math.min(4, baseGround);
+    const spare = baseGround - BASE_GARRISON;
+    if (spare <= 0) return s - 60;
+    const landing = Math.min(4, spare);
     const enemyGround = (sysState?.units ?? []).filter(
       (u) => u.side === 'Empire' && G.catalog.unitTypes[u.typeId]?.theater === 'ground').length;
     // Remote systems hold no loyalty or production — troops there do nothing.
@@ -2904,6 +2906,17 @@ export function rebelMissionTargetScore(
   if (missionId === 'hit-and-run') {
     s += Math.min(30, bestDestroyValue(G, 'Empire', targetSysId, 2));
   }
+  if (UPHILL > 0 && (missionId === 'public-uprising' || missionId === 'ignite-rebellion')) {
+    // The card's units (3 troopers, or a speeder and 2 troopers) plus whatever
+    // Rebel ground is already there, against the garrison.
+    const trooper = unitStrength(G, { typeId: 'rebel-trooper' });
+    const supplied = missionId === 'public-uprising' ? 2 * trooper + unitStrength(G, { typeId: 'airspeeder' }) : 3 * trooper;
+    const ours = supplied + groundStrengthAt(G, targetSysId, 'Rebel');
+    const theirs = groundStrengthAt(G, targetSysId, 'Empire');
+    s += theirs > ours ? -30 : Math.min(UPHILL, (ours - theirs) * 2);
+  }
+  if (DIPLO_SAFE > 0 && REBEL_LOYALTY_GAIN[missionId]
+      && empireLandingStrength(G, targetSysId) > groundStrengthAt(G, targetSysId, 'Rebel')) s -= DIPLO_SAFE;
   // Prefer an undefended target so the attempt auto-succeeds (see helper).
   s += oppositionTargetTerm(G, 'Rebel', missionId, targetSysId);
   const planW = REBEL_PLAN_W;
@@ -5673,6 +5686,7 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       const reserve = Math.max(1, Math.floor(c.availableUnitIds.length / 2));
       sendCap = Math.max(0, Math.min(c.max, c.availableUnitIds.length - reserve));
     }
+    if (BASE_GARRISON > 0) sendCap = Math.max(0, Math.min(sendCap, c.availableUnitIds.length - BASE_GARRISON));
     const picked = [...c.availableUnitIds].sort((a, b) => unitScore(b) - unitScore(a)).slice(0, sendCap);
     return phases.resolveLeadStrikeTeamUnits(G, picked).ok;
   }
@@ -5922,7 +5936,11 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       ? Object.entries(G.map.systems).find(([, ss]) => ss.units.some((u) => u.side === side
           && (u.typeId === 'death-star-under-construction' || u.typeId === 'death-star')))?.[0]
       : undefined;
+    const newUnit = G.catalog.unitTypes[c.typeId];
+    const baseNeedsGround = side === 'Rebel' && BASE_DEPLOY > 0 && newUnit?.theater === 'ground' && !G.rebelBaseRevealed
+      && G.map.rebelBaseSpace.units.filter((u) => G.catalog.unitTypes[u.typeId]?.theater === 'ground').length < BASE_DEPLOY;
     const scoreSystem = (sysId: string): number => {
+      if (baseNeedsGround && sysId === 'rebel-base-space') return 50;
       if (bunkerHome) return sysId === bunkerHome ? 1000 : -1000;
       const ss = sysId === 'rebel-base-space' ? G.map.rebelBaseSpace : G.map.systems[sysId];
       if (!ss) return -Infinity;
@@ -6580,8 +6598,12 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       return phases.resolveHiddenFleetUnitPick(G, go).ok;
     }
     const picks = [...selfMovingIds];
+    let groundLeft = baseUnits.filter((u) => G.catalog.unitTypes[u.typeId]?.theater === 'ground').length;
     for (const uid of riderIds) {
       if (capacity <= 0) break;
+      const isGround = G.catalog.unitTypes[baseUnits.find((u) => u.instanceId === uid)?.typeId ?? '']?.theater === 'ground';
+      if (isGround && groundLeft <= BASE_GARRISON) continue;
+      if (isGround) groundLeft--;
       picks.push(uid); capacity--;
     }
     return phases.resolveHiddenFleetUnitPick(G, picks).ok;
@@ -6738,6 +6760,10 @@ function stepOnceInner(G: GameState, side: Side): boolean {
         if (d != null && d < minDist) minDist = d;
       }
       s += minDist === Infinity ? 8 : Math.min(minDist, 8);
+      if (RELOCATE) {
+        s += (G.catalog.systems[sid]?.isRemote ? 1.5 : 0) + Math.min(6, groundStrengthAt(G, sid, 'Rebel')) * 0.5
+          - Math.min(20, empireLandingStrength(G, sid)) * 0.4;
+      }
       return s;
     };
     const best = [...candidates].sort((a, b) => safety(b) - safety(a))[0];
@@ -7712,6 +7738,66 @@ function handleCombatStartActionCards(G: GameState): boolean {
   const r = combat.resolveCombatStartActionCards(G, picks);
   return r.ok;
 }
+
+// --- Lessons from James's games (2026-12-31). One switch each, read once. ---
+/** SWR_BASE_GARRISON=n: missions leave n ground units at the hidden base. */
+const BASE_GARRISON = Number(strategyLever('SWR_BASE_GARRISON', '0')) || 0;
+/** SWR_BASE_DEPLOY=n: new ground units go to the base until it holds n. */
+const BASE_DEPLOY = Number(strategyLever('SWR_BASE_DEPLOY', '0')) || 0;
+/** SWR_UPHILL: no Incite Rebellion / Public Uprising against a garrison that
+ *  outweighs the units the card supplies. */
+const UPHILL = Number(strategyLever('SWR_UPHILL', '0')) || 0;
+/** SWR_LONG_ODDS: Rebel attempts likelier to fail than not are marked down
+ *  again (score x p twice), so the card waits for a better moment. */
+const LONG_ODDS = strategyLever('SWR_LONG_ODDS', '0') === '1';
+/** SWR_RELOCATE: a new base is judged by the Imperial ground that can reach it
+ *  and the Rebel units there, not only by hops to the nearest Imperial unit. */
+const RELOCATE = strategyLever('SWR_RELOCATE', '1') === '1';
+/** SWR_DIPLO_SAFE=w: loyalty missions avoid worlds an Imperial landing force
+ *  can take this round (the marker is subjugated and the leader captured). */
+const DIPLO_SAFE = Number(strategyLever('SWR_DIPLO_SAFE', '0')) || 0;
+
+function groundStrengthAt(G: GameState, sid: string, side: Side): number {
+  return (G.map.systems[sid]?.units ?? []).reduce((n, u) => {
+    const t = G.catalog.unitTypes[u.typeId];
+    return u.side === side && t?.theater === 'ground' && t.class !== 'structure' ? n + unitStrength(G, u) : n;
+  }, 0);
+}
+/** Imperial ground strength one jump from sid with a ship beside it to carry
+ *  it, from systems no Imperial leader is holding still. */
+function empireLandingStrength(G: GameState, sid: string): number {
+  let n = 0;
+  for (const a of G.catalog.adjacency[sid] ?? []) {
+    if ((G.empire.leadersOnBoard[a] ?? []).length > 0) continue;
+    if (!(G.map.systems[a]?.units ?? []).some((u) => u.side === 'Empire'
+      && (G.catalog.unitTypes[u.typeId]?.transport.capacity ?? 0) > 0)) continue;
+    n += groundStrengthAt(G, a, 'Empire');
+  }
+  return n;
+}
+
+/** SWR_REBEL_BIAS="loyalty:2,sabotage:-1": shift the Rebel's base value for a
+ *  family of missions. Tuned on scripts/rebel-real-boards.mjs. */
+const REBEL_BIAS_DEFAULT = '';
+const MISSION_FAMILY: Record<string, string[]> = {
+  loyalty: ['build-alliance', 'establish-trade-relations', 'wookie-uprising', 'support-of-mon-calamari', 'regional-aid'],
+  sabotage: ['sabotage'],
+  cards: ['infiltration', 'covert-operation', 'for-the-greater-good', 'stolen-plans'],
+  uprising: ['ignite-rebellion', 'public-uprising'],
+  strike: ['lead-the-strike-team', 'plan-the-assault', 'hit-and-run', 'demolition', 'rogue-squadron-raid'],
+  hide: ['rapid-mobilization', 'plant-false-lead', 'base-defenses', 'misdirection'],
+};
+const REBEL_MISSION_BIAS: Record<string, number> = (() => {
+  const out: Record<string, number> = {};
+  for (const part of strategyLever('SWR_REBEL_BIAS', REBEL_BIAS_DEFAULT).split(',')) {
+    const [fam, v] = part.split(':');
+    for (const id of MISSION_FAMILY[fam] ?? []) out[id] = Number(v) || 0;
+  }
+  return out;
+})();
+
+const HUNT_RESERVE = Number(strategyLever('SWR_HUNT_RESERVE', '1'));
+const HUNT_PROBE = Number(strategyLever('SWR_HUNT_PROBE', '5'));
 
 /** SWR_REBEL_PLAN: weight on missions that advance a held or still-to-come
  *  objective (objectivePlan.ts). Read once: this is a hot path. */

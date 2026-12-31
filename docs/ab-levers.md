@@ -391,3 +391,33 @@ measured with `scripts/ai-strength/behaviour-metrics.mjs`. Not run under MCTS.
 | `SWR_EMPIRE_FINISH` | on | Assault a revealed base only at >= 1.0x its ground strength (or as a last chance), troops loaded first, staging favours new ground. Reveal rig, heuristic, 130 boards x 4 dice seeds: captures 132 -> 154 of 520; assaults under 0.7x 157 -> 37. Tuned on even boards (77 -> 90), confirmed on odd (55 -> 64). |
 
 The rig now takes `--seed` (fresh dice; before, every seed replayed the same game) and `--split even|odd`.
+
+### Lessons from James's games (2026-12-31, `ai-improvements`)
+
+`scripts/play-real-boards.mjs` plays on from round-3 boards of archived human
+games. Heuristic both sides, Empire on `hunt`, 200 boards x 2 dice seeds per
+half; tuned on the even half, confirmed on the odd.
+
+| Lever | Default | Even half (alone unless noted) |
+|---|---|---|
+| `SWR_RELOCATE` | **on** | captures 134 -> 124 of 400 (saved 12, lost 2) |
+| `SWR_BASE_GARRISON=4` + `SWR_BASE_DEPLOY=8` | off (see search check) | 134 -> 124 |
+| `SWR_UPHILL=10` | off (see search check) | reputation +0.14 (SE 0.05), captures 138 |
+| `SWR_LONG_ODDS` | off | no effect |
+| `SWR_DIPLO_SAFE` | off | noisy, no gain held out |
+| `SWR_REBEL_BIAS` | empty | `cards:3` looked best on even, no gain held out |
+
+**Garrison, deploy, uphill and relocate together:** even 134 -> 116, **odd (held out) 133 -> 95**
+(saved 56, lost 18), reputation +0.20 (SE 0.07).
+
+**Search check (MCTS both sides, fast-search, base game, same boards, paired)
+contradicts that.** All four: 34 boards, captures 9 -> 14, reputation -0.41.
+`SWR_RELOCATE` alone: 23 boards, captures 5 -> 5, 19 games identical.
+Garrison + deploy: 23 boards, 5 -> 5, reputation -0.22. So only `SWR_RELOCATE`
+ships. A heuristic-only result, held out or not, does not carry over to the search.
+
+From these boards the earlier `SWR_REBEL_PLAN` made no measurable difference
+(reputation 3.57 vs 3.54, captures 134 vs 142).
+
+`SWR_EMPIRE_STYLE=hunt` on human-Rebel boards: captures 43 -> 62 on the even half
+but 37 -> 37 on the odd. Not confirmed; stays opt-in.

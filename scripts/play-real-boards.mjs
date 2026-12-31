@@ -1,0 +1,59 @@
+// How does an AI side do from positions real human opponents created? Takes the
+// round-N snapshot (hidden base) of each archived game a human played as --human
+// (default Empire, so it judges the AI Rebel) and plays it on with the AI on
+// both sides. --mcts uses the browser's search at the harness's fast setting.
+//   node scripts/play-real-boards.mjs [--human Empire|Rebel] [--mcts] [--turn 3] [--seed 1] [--split even|odd] [--logs 400] [--base-game] [--out f.json]
+import { readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readGameLog, snapshotToCodec } from './lib/log-reader.mjs';
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : d; };
+const TURN = Number(arg('--turn', 3)), SEED = Number(arg('--seed', 1)), SPLIT = arg('--split', null), MAX = Number(arg('--logs', 400));
+const HUMAN = arg('--human', 'Empire');
+const MCTS = process.argv.includes('--mcts');
+if (MCTS) { process.env.SWR_MCTS_BUDGET ??= '24'; process.env.SWR_MCTS_HORIZON ??= '2'; process.env.SWR_MCTS_MS ??= '600000'; }
+const BASEGAME = process.argv.includes('--base-game');
+const { register } = await import('tsx/esm/api'); register();
+const { buildCatalog } = await import('../src/engine/setup.ts');
+const { nextInt } = await import('../src/engine/rng.ts');
+const codec = await import('../src/engine/codec.ts');
+const AI = await import('../src/play/randomAI.ts');
+const j = (p) => JSON.parse(readFileSync(join(ROOT, 'assets', p), 'utf8'));
+const catalog = buildCatalog({ systems: j('systems.json'), adjacency: j('adjacency.json'), leaders: j('leaders.json'), actions: j('actions.json'), missions: j('missions.json'), objectives: j('objectives.json'), tactics: j('tactics.json'), probes: j('probes.json') });
+const phases = await import('../src/engine/phases.ts');
+const mcts = MCTS ? await import('../src/play/mctsAI.ts') : null;
+if (mcts) for (const side of ['Rebel', 'Empire']) AI.setCommandPolicyOverride(side, (g, sd) => mcts.mctsCommandStep(g, sd));
+const boards = []; const seen = new Set();
+for (const f of readdirSync(join(ROOT, 'logs')).filter((x) => x.endsWith('.json')).sort()) {
+  try {
+    const L = readGameLog(join(ROOT, 'logs', f));
+    if (L.humanSide !== HUMAN || seen.has(L.gameId)) continue;
+    const s = L.snapshots.find((x) => x.turn === TURN && x.at === 'turn-start');
+    if (!s) continue;
+    const text = snapshotToCodec(s.state);
+    const G = codec.decode(text, catalog);
+    if (G.isGameOver || G.rebelBaseRevealed || !G.rebelBaseSystemId) continue;
+    if (BASEGAME && G.expansion?.enabled) continue;
+    seen.add(L.gameId); boards.push({ f, text });
+  } catch { /* unreadable log */ }
+  if (boards.length >= MAX) break;
+}
+const use = SPLIT ? boards.filter((_, i) => i % 2 === (SPLIT === 'even' ? 0 : 1)) : boards;
+const rows = [];
+for (const [i, b] of use.entries()) {
+  const G = codec.decode(b.text, catalog);
+  for (let k = 0; k <= SEED * 7 + i % 5; k++) nextInt(G.rng, 6);
+  AI.seedAI(SEED * 1009 + i); mcts?.seedMCTS(SEED * 2003 + i);
+  if (G.phase === 'Refresh' && !G.pendingChoice) phases.resumeRefreshTurnStart(G); // the snapshot is taken mid-Refresh
+  const rep0 = G.reputationMarker; let found = null, steps = 0;
+  while (!G.isGameOver && steps++ < 20000) {
+    if (!AI.stepOnce(G, G.currentPlayer) && !AI.stepOnce(G, G.currentPlayer === 'Rebel' ? 'Empire' : 'Rebel')) break;
+    if (found === null && G.rebelBaseRevealed) found = G.timeMarker;
+  }
+  rows.push({ f: b.f, rep: rep0 - G.reputationMarker, end: G.timeMarker, found, winner: G.winner ?? null, reason: G.winReason ?? null });
+  if (arg('--out', null)) writeFileSync(arg('--out'), JSON.stringify(rows));
+}
+const n = rows.length, avg = (g) => (rows.reduce((a, r) => a + g(r), 0) / n).toFixed(2);
+console.log(`boards ${n}  reputation gained ${avg((r) => r.rep)}  per round ${avg((r) => r.rep / Math.max(1, r.end - TURN + 1))}  rounds lasted ${avg((r) => r.end - TURN)}  base found ${rows.filter((r) => r.found !== null).length}  captured ${rows.filter((r) => r.winner === 'Empire').length}  Rebel won ${rows.filter((r) => r.winner === 'Rebel').length}  unfinished ${rows.filter((r) => !r.winner).length}`);
