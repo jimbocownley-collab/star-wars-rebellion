@@ -62,9 +62,10 @@ for (const [i, b] of use.entries()) {
     if (!AI.stepOnce(G, G.currentPlayer) && !AI.stepOnce(G, G.currentPlayer === 'Rebel' ? 'Empire' : 'Rebel')) break;
     if (found === null && G.rebelBaseRevealed) found = G.timeMarker;
   }
-  rows.push({ f: b.f, rep: rep0 - G.reputationMarker, end: G.timeMarker, found, winner: G.winner ?? null, reason: G.winReason ?? null });
+  const cards = G.turnLog.filter((e) => e.kind === 'action-card-play' && e.side === 'Empire' && e.turn >= TURN && e.payload?.timing === 'Assignment').map((e) => `${e.payload.cardId}@${e.turn}`);
+  rows.push({ f: b.f, cards, rep: rep0 - G.reputationMarker, end: G.timeMarker, found, winner: G.winner ?? null, reason: G.winReason ?? null });
   if (arg('--out', null)) writeFileSync(arg('--out'), JSON.stringify(rows));
 }
 const n = rows.length, avg = (g) => (rows.reduce((a, r) => a + g(r), 0) / n).toFixed(2);
 if (mcts) console.log('ms per decision', Object.entries(timing).map(([k, v]) => `${k} ${Math.round(v.ms / Math.max(1, v.n))}`).join('  '));
-console.log(`boards ${n}  reputation gained ${avg((r) => r.rep)}  per round ${avg((r) => r.rep / Math.max(1, r.end - TURN + 1))}  rounds lasted ${avg((r) => r.end - TURN)}  base found ${rows.filter((r) => r.found !== null).length}  captured ${rows.filter((r) => r.winner === 'Empire').length}  Rebel won ${rows.filter((r) => r.winner === 'Rebel').length}  unfinished ${rows.filter((r) => !r.winner).length}`);
+console.log(`boards ${n}  reputation gained ${avg((r) => r.rep)}  per round ${avg((r) => r.rep / Math.max(1, r.end - TURN + 1))}  rounds lasted ${avg((r) => r.end - TURN)}  base found ${rows.filter((r) => r.found !== null).length}  captured ${rows.filter((r) => r.winner === 'Empire').length}  Rebel won ${rows.filter((r) => r.winner === 'Rebel').length}  unfinished ${rows.filter((r) => !r.winner).length}  Empire cards ${avg((r) => r.cards.length)}`);

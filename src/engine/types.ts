@@ -2574,6 +2574,8 @@ export type GameState = {
    *  turn × 64 rollouts per decision was a large share of late-game AI think
    *  time (#569). Never set on the real game state; not persisted. */
   ephemeralSearchClone?: boolean;
+  /** On such a clone: the side whose search made it. */
+  searchSide?: Side;
 
   // Static data loaded at setup (references; not mutated)
   // We hold references so engine functions can be pure and not require global lookups.

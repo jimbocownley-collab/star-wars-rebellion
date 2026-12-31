@@ -8595,11 +8595,12 @@ function applyAssignmentActionCardEffect(
       // in this system's region), so a "no" eliminates EVERY system in that
       // region — including neutral worlds that recordEmpireSearched skips.
       let ruledOut = 0;
-      if (!sameRegion && region != null && !G.rebelBaseRevealed) {
+      // A "yes" eliminates every system OUTSIDE it, as Interrogation Droid does.
+      if (region != null && !G.rebelBaseRevealed) {
         if (!G.empireSearchedRuledOut) G.empireSearchedRuledOut = [];
         const set = new Set(G.empireSearchedRuledOut);
         for (const [sid, def] of Object.entries(G.catalog.systems)) {
-          if (def.region === region && sid !== 'rebel-base-space' && sid !== G.rebelBaseSystemId) {
+          if ((def.region === region) !== sameRegion && sid !== 'rebel-base-space' && sid !== G.rebelBaseSystemId) {
             set.add(sid);
             ruledOut++;
           }

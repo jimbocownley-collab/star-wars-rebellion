@@ -51,7 +51,10 @@ for (const [name, play, kind] of [['Local Rumors', rumors, 'local-rumors-reveal'
   const r = play(G, inBaseRegion(G));
   check('a yes is accepted', r.ok, r.reason);
   check('a yes rules out every other region, and nothing in the base\'s own', same(ruledOutByAnswers(G), outside(G)));
-  check("a yes leaves the AI's own list as it was", JSON.stringify(G.empireSearchedRuledOut ?? []) === aiList);
+  // The AI Empire plays Local Rumors (SWR_EMPIRE_CARDS), so it is told what a
+  // yes rules out, as it always was for a no.
+  if (kind === 'local-rumors-reveal') check("a yes puts every other region on the AI's own list", outside(G).every((s) => G.empireSearchedRuledOut.includes(s)) && !G.empireSearchedRuledOut.includes(base(G)));
+  else check("a yes leaves the AI's own list as it was", JSON.stringify(G.empireSearchedRuledOut ?? []) === aiList);
   const rn = G.pendingNotices.filter((n) => n.side === 'Rebel');
   check('the Rebel is told they answered yes', rn.length === 1 && / IS in /.test(rn[0].details), JSON.stringify(rn));
   for (const seat of ['Empire', 'Rebel']) {

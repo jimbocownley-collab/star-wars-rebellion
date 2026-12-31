@@ -205,13 +205,14 @@ export function resetMctsStats(): void {
  *  tens of seconds (#569). The AI only reads reveal-mission history from the
  *  log, so decisions are unchanged. The clone is also marked ephemeral so
  *  logState() skips snapshot writes during rollouts. */
-function cloneState(G: GameState): GameState {
+function cloneState(G: GameState, side: Side): GameState {
   const { catalog, turnLog, ...rest } = G;
   const c = structuredClone(rest) as GameState;
   c.catalog = catalog;
   // Entries are never edited once written, so the clone can share them.
   c.turnLog = turnLog.filter((e) => e.kind !== 'state');
   c.ephemeralSearchClone = true;
+  c.searchSide = side;
   return c;
 }
 
@@ -513,7 +514,7 @@ export function searchAssignment(G: GameState, side: Side, cfg?: Partial<MctsCon
     if (Date.now() - t0 > conf.msCap) break;
     for (const r of rows) {
       if (r.dead) continue;
-      const c = cloneState(G);
+      const c = cloneState(G, side);
       hideFuture(c, G.rng.state, k);
       searching = true;
       try {
@@ -665,7 +666,7 @@ function passRecheck(
     if (Date.now() - t0 > conf.msCap) break;
     for (const x of rows) {
       if (x.dead) continue;
-      const c = cloneState(G);
+      const c = cloneState(G, side);
       determinize(c, world, pidBySystem);
       c.rng = { state: (Math.imul((G.rng.state ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(k + 1, 0x85ebca6b)) >>> 0 };
       let ok = false;
@@ -794,7 +795,7 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
     }
     if (!arm) break;
 
-    const c = cloneState(G);
+    const c = cloneState(G, side);
     // Pair worlds by the ARM's own pull count (common random numbers): every
     // arm's k-th rollout plays the same sampled base, so arm means differ by
     // action quality, not by which worlds the global pull order dealt them.

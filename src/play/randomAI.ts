@@ -30,6 +30,7 @@ import { missionTargets, missionRevealIsPointless, baseCouldBeAt } from '../engi
 // working now that the canonical definition lives in the engine (#304).
 export { missionRevealIsPointless } from '../engine/missionTargets';
 import { planGain } from './objectivePlan';
+import { bestProject, playEmpireCard, scoutingTies } from './empireCards';
 import { COST_OBJECTIVES, objectiveProgress, objectiveConditionMet, objectiveReputationGain } from '../engine/objectives';
 // Empire strike-fleet plan layer (#539) — a stateful delivery executor recomputed
 // pure from public state each turn. Env-gated (SWR_EMPIRE_PLANNER=1); off by
@@ -1131,7 +1132,7 @@ function readEmpireStyle(): string {
   return strategyLever('SWR_EMPIRE_STYLE', '');
 }
 
-function empireReserveLeaders(pool: number): number {
+export function empireReserveLeaders(pool: number): number {
   const base = EMPIRE_CALIB ? Math.max(EMPIRE_RESERVE_LEADERS, Math.round(pool * 0.56)) : EMPIRE_RESERVE_LEADERS;
   // "Hunt" keeps one more leader free to move fleets around the map.
   return huntStyleActive() ? base + HUNT_RESERVE : base;
@@ -3506,7 +3507,7 @@ const ACTIVATE_DIVERSITY_ENABLED: boolean = (() => {
  *  Because MCTS searches only over bestCommandAction's output, a mission
  *  suppressed here is invisible to the search too — which is why tuning the
  *  leaf evaluator never fixed the passivity reports. */
-function bestRevealTarget(
+export function bestRevealTarget(
   G: GameState,
   side: Side,
   missionId: string,
@@ -3951,7 +3952,7 @@ function isFerryPickup(G: GameState, sysId: SystemId): boolean {
   return ground && !carrier;
 }
 
-function unitStrength(G: GameState, u: { typeId: string }): number {
+export function unitStrength(G: GameState, u: { typeId: string }): number {
   const t = G.catalog.unitTypes[u.typeId];
   if (!t) return 0;
   return (t.attack.red ?? 0) + (t.attack.black ?? 0) + (t.attack.green ?? 0) + (t.health?.value ?? 0);
@@ -6488,26 +6489,34 @@ function stepOnceInner(G: GameState, side: Side): boolean {
     }
     return phases.resolveFalconOffer(G, best).ok;
   }
-  // Brilliant Administrator: default to highest-tier-legal per icon (mirror of TA AI).
+  // Brilliant Administrator: the engine takes a unit of exactly the icon's size
+  // that the Empire can build and still has in the box.
   if (G.pendingChoice && G.pendingChoice.kind === 'BrilliantAdministratorBuildPick' && G.pendingChoice.side === side) {
-    const c = G.pendingChoice;
-    const tierRank: Record<string, number> = { triangle: 0, circle: 1, square: 2 };
-    const pickDefault = (icon: { theater: 'space' | 'ground'; shape: 'triangle' | 'circle' | 'square' }): string | null => {
-      const need = tierRank[icon.shape] ?? 2;
-      const legal = Object.values(G.catalog.unitTypes)
-        .filter((t) => t.side === 'Empire' && t.theater === icon.theater
-          && (tierRank[t.tier ?? 'square'] ?? 2) <= need && t.class !== 'structure'
-          // RoE units only buildable with the expansion's unit toggle on (#219).
-          && (t.set !== 'rote' || G.expansion?.roeUnits === true))
-        .map((t) => t.id);
-      return legal[legal.length - 1] ?? null;
+    const inPlay = (id: string): number =>
+      Object.values(G.map.systems).reduce((n, ss) => n + ss.units.filter((u) => u.typeId === id).length, 0)
+      + ([1, 2, 3] as const).reduce((n, slot) => n + G.empire.buildQueue[slot].filter((t) => t === id).length, 0);
+    const picked: string[] = [];
+    const choose = (icon: { theater: 'space' | 'ground'; shape: 'triangle' | 'circle' | 'square' }): string | null => {
+      const t = Object.values(G.catalog.unitTypes).find((x) => x.side === 'Empire' && x.theater === icon.theater
+        && (x.tier ?? 'square') === icon.shape && x.class !== 'structure' && !PROJECT_ONLY_UNIT_IDS.has(x.id)
+        && (x.set !== 'rote' || G.expansion?.roeUnits === true)
+        && inPlay(x.id) + picked.filter((p) => p === x.id).length < (x.supplyCount ?? Infinity));
+      if (t) picked.push(t.id);
+      return t?.id ?? null;
     };
-    return phases.resolveBrilliantAdministratorBuildPick(G, c.icons.map(pickDefault)).ok;
+    const types = G.pendingChoice.icons.map(choose);
+    if (phases.resolveBrilliantAdministratorBuildPick(G, types).ok) return true;
+    return phases.resolveBrilliantAdministratorBuildPick(G, types.map(() => null)).ok;
   }
   // Catch Them By Surprise: pick first source, move all Empire units there
   // that can travel (greedy-pack).
   if (G.pendingChoice && G.pendingChoice.kind === 'CatchThemBySurpriseMovePick' && G.pendingChoice.side === side) {
     const c = G.pendingChoice;
+    // What an activation would bring: keeps garrisons, prison guards and a
+    // Death Star that should stay out of reach where they are.
+    const planned = plannedMoveOrders(G, 'Empire', c.targetSystemId)
+      .filter((o) => o.unitInstanceIds.length > 0 && c.candidateSourceSystemIds.includes(o.fromSystemId));
+    if (planned.length > 0 && phases.resolveCatchThemBySurpriseMovePick(G, planned).ok) return true;
     // Card allows pulling from ALL adjacent sources (#548) — greedy-pack every
     // candidate system into its own transport-legal order (same heuristic the
     // activation executor uses: all capitals, then riders up to capacity).
@@ -6540,17 +6549,17 @@ function stepOnceInner(G: GameState, side: Side): boolean {
   // Scouting Mission: relocate up to 4 TIEs from candidates.
   if (G.pendingChoice && G.pendingChoice.kind === 'ScoutingMissionTIEPick' && G.pendingChoice.side === side) {
     const c = G.pendingChoice;
-    return phases.resolveScoutingMissionTIEPick(G, c.candidateUnitIds.slice(0, c.maxPicks)).ok;
+    return phases.resolveScoutingMissionTIEPick(G, scoutingTies(G, c.candidateUnitIds, c.maxPicks)).ok;
   }
   // Our Most Desperate Hour: pick a random mission from the deck.
   if (G.pendingChoice && G.pendingChoice.kind === 'OurMostDesperateHourPick' && G.pendingChoice.side === side) {
     const c = G.pendingChoice;
     return phases.resolveOurMostDesperateHourPick(G, c.candidates[0]).ok;
   }
-  // Proceeding As Planned: pick a random project from the deck.
+  // Proceeding As Planned: the project worth most now.
   if (G.pendingChoice && G.pendingChoice.kind === 'ProceedingAsPlannedPick' && G.pendingChoice.side === side) {
     const c = G.pendingChoice;
-    return phases.resolveProceedingAsPlannedPick(G, c.candidates[0]).ok;
+    return phases.resolveProceedingAsPlannedPick(G, bestProject(G, c.candidates) ?? c.candidates[0]).ok;
   }
   // Second-leader offer after OMDH / Proceeding As Planned (#309): decline —
   // keep the leader free for its own action rather than doubling up.
@@ -7112,6 +7121,9 @@ function stepOnceInner(G: GameState, side: Side): boolean {
           console.warn('[ai] assignment policy override threw; falling back', e);
         }
       }
+      // Action cards first (SWR_EMPIRE_CARDS): the missions are then planned
+      // around the leaders and the knowledge that are left.
+      if (side === 'Empire' && playEmpireCard(G)) return true;
       const plan = planAssignment(G, side);
       const f = side === 'Rebel' ? G.rebel : G.empire;
       for (const entry of plan) {

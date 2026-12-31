@@ -451,3 +451,37 @@ honest 48: reputation 4.13 vs 4.02 (SE 0.29), captures 14 vs 10. No clear
 difference. The 240-rollout setting has not been played out in full games.
 
 The rollouts still contain the opponent's real hand and face-down missions.
+
+### AI Empire action cards (`SWR_EMPIRE_CARDS`, 2026-12-31)
+
+| Lever | Default | Effect |
+|---|---|---|
+| `SWR_EMPIRE_CARDS` | on (`=0` old; or a list of card ids) | The AI Empire plays Local Rumors, Brilliant Administrator, Public Support, Catch Them By Surprise and Proceeding As Planned (`src/play/empireCards.ts`). |
+
+It had never opened the Assignment-phase card prompt: 0 plays in 578 archived
+human-Rebel games, against 865 in 693 by people playing the Empire.
+
+Played on from round 3 of human-Rebel games, heuristic both sides, 600 paired
+replays per row (200 boards x 3 seeds), bases captured:
+
+| Cards | Half | Captured | Gained / lost |
+|---|---|---|---|
+| all six | tuning | 140 -> 163 | 86 / 63 |
+| Local Rumors only | tuning | 140 -> 143 | 18 / 15 |
+| Brilliant Administrator only | tuning | 140 -> 140 | 32 / 32 |
+| Public Support only | tuning | 140 -> 143 | 26 / 23 |
+| Catch Them By Surprise only | tuning | 140 -> 148 | 10 / 2 |
+| Proceeding As Planned only | tuning | 140 -> 153 | 32 / 19 |
+| Scouting Mission only (left off) | tuning | 140 -> 139 | 14 / 15 |
+| the five shipped | held back | 124 -> 139 | 73 / 58 |
+
+Afterwards Brilliant Administrator was held back while it would leave no leader
+for a mission (round 1). With that change, 400 paired games from setup: Empire
+wins 102 -> 111 (66 / 57). Under the search (24 rollouts, horizon 2), 20 paired
+boards: captures 4 -> 5. Bases FOUND do not move (264 -> 264 held back): the gain
+is in finishing.
+
+Local Rumors answered "yes" now also adds every other region to
+`empireSearchedRuledOut`, as Interrogation Droid does.
+In a search's imagined games only the searching Empire plays cards, so the Rebel
+search does not use the real cards in its opponent's hand.
