@@ -7618,7 +7618,18 @@ function handleCombatStartActionCards(G: GameState): boolean {
   return r.ok;
 }
 
-/** AI retreat heuristic: retreat only if outnumbered ≥2:1 in either theater.
+/** SWR_EMPIRE_HOLD_CORUSCANT (default ON; =0 restores the old behaviour).
+ *  The Empire AI never retreats from Coruscant: leaving it hands the Rebel
+ *  Heart of the Empire. Heuristic screen (800 paired games, base game): no
+ *  measurable difference, as that Rebel rarely attacks Coruscant. */
+function empireHoldsCoruscant(): boolean {
+  try {
+    return (globalThis as { process?: { env?: Record<string, string | undefined> } })
+      .process?.env?.SWR_EMPIRE_HOLD_CORUSCANT !== '0';
+  } catch { return true; }
+}
+
+/** AI retreat heuristic: retreat only if outnumbered ≥2:1 (unit count).
  *  Take all units. */
 function handleRetreatDecision(G: GameState): boolean {
   const c = G.pendingChoice as Extract<NonNullable<GameState['pendingChoice']>, { kind: 'RetreatDecision' }>;
@@ -7630,7 +7641,10 @@ function handleRetreatDecision(G: GameState): boolean {
   // to the last (player report #85 — AI retreated a winning base defense and
   // handed the Empire the game).
   const isOwnBase = c.side === 'Rebel' && c.systemId === G.rebelBaseSystemId;
-  const shouldRetreat = !isOwnBase && my > 0 && opp >= my * 2 && c.legalDestinations.length > 0;
+  const holdsCoruscant = c.side === 'Empire'
+    && G.catalog.systems[c.systemId]?.isCoruscant === true && empireHoldsCoruscant();
+  const shouldRetreat = !isOwnBase && !holdsCoruscant && my > 0 && opp >= my * 2
+    && c.legalDestinations.length > 0;
   if (!shouldRetreat) {
     const r = combat.resolveRetreatDecision(G, null, null);
     return r.ok;
