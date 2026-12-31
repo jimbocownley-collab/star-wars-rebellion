@@ -1050,6 +1050,17 @@ function chooseRebelDecoySystem(G: GameState): SystemId | null {
 function aiRebelSetupDeploy(G: GameState): boolean {
   const pending = G.pendingDeployment?.Rebel;
   if (!pending || pending.length === 0) return false;
+  const staging = strategyLever('SWR_REBEL_STRIKE_SETUP', '1') === '1' ? chooseRebelStagingSystem(G) : null;
+  if (staging) {
+    let placed = false;
+    for (const typeId of [...pending]) {
+      const t = G.catalog.unitTypes[typeId];
+      const stays = typeId === 'airspeeder' || t?.class === 'structure';
+      if (!stays && phases.setupDeployUnit(G, 'Rebel', typeId, staging).ok) placed = true;
+      else if (phases.setupDeployUnit(G, 'Rebel', typeId, 'rebel-base-space').ok) placed = true;
+    }
+    return placed;
+  }
   const decoy = REBEL_BASE_KEEP >= 99 ? null : chooseRebelDecoySystem(G);
   if (!decoy) return phases.setupAutoFill(G, 'Rebel').ok;
   const alreadyAtBase = G.map.rebelBaseSpace.units.filter((u) => u.side === 'Rebel').length;
@@ -1098,8 +1109,27 @@ const EMPIRE_RESERVE_LEADERS = 3;
  *  3.5 / 4.0 leaders from pools of 4..9 — i.e. they keep about 56% back for
  *  the Command phase, never fewer than 3 — where the flat reserve assigned
  *  pool-3 (up to 5.3 from a pool of 9). */
+/** Opt-in "hunt" Empire: keep one more leader free to move (with four leaders
+ *  that means no missions assigned) and favour probe missions. Off by default:
+ *  it fails several pinned tests about the Empire's opening. Node:
+ *  SWR_EMPIRE_STYLE=hunt. Browser: add ?empire=hunt to the address. */
+function huntStyleActive(): boolean {
+  return empireStyle() === 'hunt';
+}
+
+function empireStyle(): string {
+  try {
+    const g = globalThis as { location?: { search?: string } };
+    const q = g.location?.search ? new URLSearchParams(g.location.search).get('empire') : null;
+    if (q) return q;
+  } catch { /* node */ }
+  return strategyLever('SWR_EMPIRE_STYLE', '');
+}
+
 function empireReserveLeaders(pool: number): number {
-  return EMPIRE_CALIB ? Math.max(EMPIRE_RESERVE_LEADERS, Math.round(pool * 0.56)) : EMPIRE_RESERVE_LEADERS;
+  const base = EMPIRE_CALIB ? Math.max(EMPIRE_RESERVE_LEADERS, Math.round(pool * 0.56)) : EMPIRE_RESERVE_LEADERS;
+  // "Hunt" keeps one more leader free to move fleets around the map.
+  return huntStyleActive() ? base + 1 : base;
 }
 
 /** Static-ish strategic value of attempting a mission, before situational
@@ -1198,6 +1228,15 @@ function missionBaseValue(missionId: string, side: Side): number {
     'contingency-plan': 8,
     'rapid-mobilization': 9,
   };
+  const style = empireStyle();
+  if (side === 'Empire' && style) {
+    const group = style === 'swarm'
+      ? ['construct-factory', 'construct-super-star-destroyer', 'construct-death-star', 'oversee-project', 'deployment']
+      : [];
+    if (group.includes(missionId) && !(MISSION_VALUE_OVERRIDE.Empire && missionId in MISSION_VALUE_OVERRIDE.Empire)) {
+      return (empireValues[missionId] ?? 5) + 5;
+    }
+  }
   const table = side === 'Empire' ? empireValues : rebelValues;
   const ov = MISSION_VALUE_OVERRIDE[side];
   if (ov && missionId in ov) return ov[missionId];
@@ -1351,6 +1390,21 @@ const SABOTAGE_CLEAR_MULT: number = (() => {
  *  captured leader; probe missions are worthless once base is revealed. */
 function missionSituationalAdjust(G: GameState, missionId: string, side: Side, atAssignment = false): number {
   let adj = 0;
+  if (side === 'Empire' && huntStyleActive()
+      && ['gather-intel', 'research-and-development', 'probe-droid-initiative',
+        'long-range-probe', 'homing-beacon', 'intercept-transmissions'].includes(missionId)) {
+    adj += 5;
+  }
+  // SWR_REBEL_CYCLE: dig for better objectives when fewer than two held ones
+  // are at least half done.
+  if (side === 'Rebel' && (missionId === 'infiltration' || missionId === 'covert-operation')
+      && strategyLever('SWR_REBEL_CYCLE', '0') === '1') {
+    const close = (G.rebel.objectiveHand ?? []).filter((id) => {
+      const p = engineTry(() => objectiveProgress(G, id), null);
+      return !!p && p.need > 0 && p.have / p.need >= 0.5;
+    }).length;
+    if (close < 2) adj += 6;
+  }
   if (side === 'Empire') {
     // Standing tax the Rebel's sabotage markers are levying on Imperial
     // production right now. Read once — it gates the probe suppression below as
@@ -2771,6 +2825,13 @@ export function rebelMissionTargetScore(
     const specOpsHere = empLeadersHere.some(
       (lid) => (G.catalog.leaders[lid]?.skills?.specOps ?? 0) > 0);
     s += specOpsHere ? -3 : 4;
+    // SWR_REBEL_SHIELD_BASE: a marker next to the hidden base stops the Empire
+    // deploying there.
+    if (strategyLever('SWR_REBEL_SHIELD_BASE', '1') === '1' && !sysState?.sabotage
+        && sysState?.loyalty !== 'rebel' && !sysDef.isRemote && G.rebelBaseSystemId
+        && (G.catalog.adjacency[G.rebelBaseSystemId] ?? []).includes(targetSysId)) {
+      s += 8;
+    }
     // Spread-and-pressure (SWR_REBEL_SPREAD): a marker on an unmarked Imperial
     // world also counts toward Cut Supply Lines (3 Imperial systems with a
     // Rebel unit or a marker) and sets up Seize Control (win a battle in a
@@ -7616,6 +7677,48 @@ function handleCombatStartActionCards(G: GameState): boolean {
   }
   const r = combat.resolveCombatStartActionCards(G, picks);
   return r.ok;
+}
+
+/** Strategy levers, read per call. Node: environment variable. Browser: default. */
+function strategyLever(name: string, dflt: string): string {
+  try {
+    return (globalThis as { process?: { env?: Record<string, string | undefined> } })
+      .process?.env?.[name] ?? dflt;
+  } catch { return dflt; }
+}
+
+/** SWR_REBEL_STRIKE_SETUP: stage the starting fleet one move from a target that
+ *  serves a held objective, keeping airspeeders and immobile units at the base.
+ *  Returns the staging system, or null to keep everything at the base. */
+function chooseRebelStagingSystem(G: GameState): SystemId | null {
+  const hand = G.rebel.objectiveHand ?? [];
+  const worth = (sid: string): number => {
+    const units = G.map.systems[sid]?.units.filter((u) => u.side === 'Empire') ?? [];
+    if (!units.length) return 0;
+    let ground = 0, total = 0, sd = false;
+    for (const u of units) {
+      const t = G.catalog.unitTypes[u.typeId];
+      if (!t) continue;
+      const str = t.health.value + (t.attack.red ?? 0) + (t.attack.black ?? 0);
+      total += str;
+      if (t.theater === 'ground') ground += t.health.value;
+      if (u.typeId === 'star-destroyer') sd = true;
+    }
+    let v = 1;
+    if (hand.includes('crippling-blow-1') && ground >= 3) v += 10;
+    if (hand.includes('rebel-assault-1') && sd) v += 10;
+    if (hand.includes('cut-supply-lines-1')) v += 3;
+    return v - total * 0.25; // prefer the weaker garrison
+  };
+  let best: { sid: string; v: number } | null = null;
+  for (const [sid, ss] of Object.entries(G.map.systems)) {
+    const def = G.catalog.systems[sid];
+    if (!def || def.isCoruscant || def.isRemote || sid === G.rebelBaseSystemId) continue;
+    if (ss.subjugated || ss.loyalty === 'imperial' || ss.units.some((u) => u.side === 'Empire')) continue;
+    const v = Math.max(0, ...(G.catalog.adjacency[sid] ?? []).map(worth));
+    if (v > 0 && (!best || v > best.v)) best = { sid, v };
+  }
+  return best?.sid ?? null;
 }
 
 /** SWR_EMPIRE_HOLD_CORUSCANT (default ON; =0 restores the old behaviour).

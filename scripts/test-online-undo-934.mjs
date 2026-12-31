@@ -6,6 +6,9 @@
 //      ask, allow, refuse, withdraw, play on, several steps, undo twice.
 //   3. Secrecy: the trail never reaches either page.
 // Run: node scripts/test-online-undo-934.mjs
+// The games this replays were recorded without the base-shielding sabotage bonus.
+process.env.SWR_REBEL_SHIELD_BASE = '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

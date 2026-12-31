@@ -25,6 +25,9 @@
 // bigger constant: effMargin = max(baseMargin, SWR_MCTS_PASS_Z x SE), z=3.
 //
 // Run: node scripts/test-pass-noise-margin-580.mjs
+// The games this replays were recorded without the base-shielding sabotage bonus.
+process.env.SWR_REBEL_SHIELD_BASE = '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -368,3 +368,16 @@ unrelated to A/B and documented in `docs/deploy.md`.
    accepted on self-play noise and rejected two days later).
 4. State the robustness class, and if the result is contingent, say what about
    the opponent it depends on.
+
+## Strategy levers (2026-12-31, `ai-improvements` branch) [screen]
+
+Heuristic, base game, 800 games per arm, seeds 100 (and 5000 where noted),
+measured with `scripts/ai-strength/behaviour-metrics.mjs`. Not run under MCTS.
+
+| Lever | Default | Result |
+|---|---|---|
+| `SWR_REBEL_STRIKE_SETUP` | on | level-1 objectives 1.76 -> 1.86, first objective round 4.33 -> 4.05; a found base is captured more often (43.6% -> 48.1%) |
+| `SWR_REBEL_SHIELD_BASE` | on | base found 43.6% -> 41.3%. A human could infer the base from the markers. |
+| `SWR_EMPIRE_STYLE=hunt` (`?empire=hunt`) | off | against the old Rebel: base found 43.6% -> 49.0%, captured once found 43.6% -> 51.8%. Fails pinned opening tests. |
+| `SWR_EMPIRE_STYLE=swarm` (`?empire=swarm`) | off | no gain (captured once found 40.6%) |
+| `SWR_REBEL_CYCLE` | off | fewer objectives (3.61 -> 3.37) |
