@@ -28,6 +28,11 @@
 // The games this replays were recorded without the base-shielding sabotage bonus.
 process.env.SWR_REBEL_SHIELD_BASE = '0';
 
+// The control needs the tie the old position score produced.
+process.env.SWR_REBEL_PLAN_LEAF ??= '0';
+process.env.SWR_REBEL_PLAN ??= '0';
+process.env.SWR_EMPIRE_FINISH ??= '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

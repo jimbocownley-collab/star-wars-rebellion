@@ -29,6 +29,7 @@ import { missionTargets, missionRevealIsPointless, baseCouldBeAt } from '../engi
 // Re-exported so existing callers/tests that import it from the AI module keep
 // working now that the canonical definition lives in the engine (#304).
 export { missionRevealIsPointless } from '../engine/missionTargets';
+import { planGain } from './objectivePlan';
 import { COST_OBJECTIVES, objectiveProgress, objectiveConditionMet, objectiveReputationGain } from '../engine/objectives';
 // Empire strike-fleet plan layer (#539) — a stateful delivery executor recomputed
 // pure from public state each turn. Env-gated (SWR_EMPIRE_PLANNER=1); off by
@@ -2905,6 +2906,10 @@ export function rebelMissionTargetScore(
   }
   // Prefer an undefended target so the attempt auto-succeeds (see helper).
   s += oppositionTargetTerm(G, 'Rebel', missionId, targetSysId);
+  const planW = REBEL_PLAN_W;
+  if (planW > 0 && (missionId === 'sabotage' || REBEL_LOYALTY_GAIN[missionId])) {
+    s += planW * planGain(G, targetSysId, missionId === 'sabotage' ? 'sabotage' : 'loyalty');
+  }
   return s;
 }
 
@@ -3721,7 +3726,15 @@ function planAssignment(G: GameState, side: Side): Array<{ missionId: string; le
     // than a 2-leader one all else equal).
     const baseValue = missionBaseValue(missionId, side) + sit;
     const leaderBonus = used.reduce((s, l) => s + leaderPortraitBonus(G, l, missionId) + leaderMissionBespoke(l, missionId), 0);
-    const score = baseValue + leaderBonus - used.length * 0.5;
+    // SWR_REBEL_PLAN: give leaders to the missions that advance an objective the
+    // Rebel holds or can still draw.
+    let planBonus = 0;
+    const planW = side === 'Rebel' ? REBEL_PLAN_W : 0;
+    if (planW > 0 && reveal && (missionId === 'sabotage' || REBEL_LOYALTY_GAIN[missionId])) {
+      planBonus = Math.min(10, Math.max(0, planW
+        * planGain(G, reveal.targetSystemId, missionId === 'sabotage' ? 'sabotage' : 'loyalty')));
+    }
+    const score = baseValue + leaderBonus + planBonus - used.length * 0.5;
     return { missionId, leaderIds: used, score, leaderSkillSum: sum };
   };
 
@@ -4110,7 +4123,7 @@ export function plannedMoveOrders(
     let used = 0;
     // Assault sizing: the revealed base is taken on the ground, so troops get
     // the carrier capacity first and fighters ride on what is left.
-    const groundFirst = side === 'Empire' && ((ASSAULT_SIZING
+    const groundFirst = side === 'Empire' && (((ASSAULT_SIZING || empireFinishOn())
       && G.rebelBaseRevealed && targetSystemId === G.rebelBaseSystemId)
       || searchInForceTarget(G, targetSystemId));
     if (groundFirst) {
@@ -4728,7 +4741,7 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
           const t = G.catalog.unitTypes[u.typeId];
           if (u.side === 'Rebel' && t?.theater === 'ground') rebelGroundDef++;
         }
-        if (ASSAULT_SIZING) {
+        if (ASSAULT_SIZING || empireFinishOn()) {
           // What the move DELIVERS (plannedUnits is the executor's own answer)
           // plus what already stands there, in strength, against every Rebel
           // ground unit the assault has to destroy (structures included).
@@ -4742,7 +4755,12 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
             if (u.side === 'Rebel' && t?.theater === 'ground') rebelGroundStr += gStr(u);
           }
           const ratio = rebelGroundStr > 0 ? delivered / rebelGroundStr : (delivered > 0 ? 99 : 0);
-          if (delivered === 0) ts -= 12;          // no ground → never gift the leader
+          // About to lose on reputation: a poor chance beats none.
+          const lastChance = G.reputationMarker - G.timeMarker <= 1;
+          if (empireFinishOn() && ratio < EMPIRE_FINISH_MIN && !lastChance
+              && !plannedUnits.some((u) => u.typeId === 'death-star')) {
+            hopelessAttack = true;                // not enough yet: gather, then strike
+          } else if (delivered === 0) ts -= 12;   // no ground → never gift the leader
           else if (ratio >= 1.0) ts += 28;        // the force that captures
           else if (ratio >= 0.7) ts += 14;        // close — a coin flip
           else ts += 2;                           // undersized → stage instead
@@ -4760,6 +4778,22 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
         // if a leader is already at this staging system — they can't
         // move units out per game rules.)
         ts += 18;
+        if (empireFinishOn()) {
+          // Prefer the staging move that brings the most NEW ground next to the
+          // base; shuffling troops already beside it gains nothing.
+          const near = new Set(G.catalog.adjacency[G.rebelBaseSystemId] ?? []);
+          let fresh = 0;
+          for (const o of plannedHere) {
+            const from = G.map.systems[o.fromSystemId];
+            const sign = near.has(o.fromSystemId) || o.fromSystemId === G.rebelBaseSystemId ? 0 : 1;
+            for (const id of o.unitInstanceIds) {
+              const u = from?.units.find((x) => x.instanceId === id);
+              const t = u && G.catalog.unitTypes[u.typeId];
+              if (u && t?.theater === 'ground' && t.class !== 'structure') fresh += sign * unitStrength(G, u);
+            }
+          }
+          ts += fresh > 0 ? Math.min(16, fresh * 1.5) : -10;
+        }
       } else if (empireLeadersHere > 0) {
         ts -= 5 * empireLeadersHere;
       }
@@ -7678,6 +7712,17 @@ function handleCombatStartActionCards(G: GameState): boolean {
   const r = combat.resolveCombatStartActionCards(G, picks);
   return r.ok;
 }
+
+/** SWR_REBEL_PLAN: weight on missions that advance a held or still-to-come
+ *  objective (objectivePlan.ts). Read once: this is a hot path. */
+const REBEL_PLAN_W = Number(strategyLever('SWR_REBEL_PLAN', '25')) || 0;
+
+/** SWR_EMPIRE_FINISH: attack a revealed base only with ground strength of at
+ *  least EMPIRE_FINISH_MIN times the defenders', troops loaded first, unless the
+ *  Rebel is about to win on reputation. */
+const EMPIRE_FINISH = strategyLever('SWR_EMPIRE_FINISH', '1') === '1';
+function empireFinishOn(): boolean { return EMPIRE_FINISH; }
+const EMPIRE_FINISH_MIN = Number(strategyLever('SWR_EMPIRE_FINISH_MIN', '1')) || 1;
 
 /** Strategy levers, read per call. Node: environment variable. Browser: default. */
 function strategyLever(name: string, dflt: string): string {

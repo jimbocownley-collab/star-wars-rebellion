@@ -38,6 +38,7 @@ import { log as logEvent } from '../engine/log';
 import { bestCommandAction, tryCommandAction, stepOnce } from './randomAI';
 import { rankCandidates, rankerPriors, RANKER_PRIOR_W, RANKER_TOPK, getRankerFinal } from './candidateRanker';
 import { evaluate, leafEvaluate } from './boardEval';
+import { rebelPlanValue } from './objectivePlan';
 
 // ---------------------------------------------------------------------------
 // Enablement flag. SHIPPED DEFAULT-ON in the browser (John's call after the
@@ -101,6 +102,16 @@ function envDebug(): boolean {
     return proc?.env?.SWR_MCTS_DEBUG === '1';
   } catch { return false; }
 }
+
+/** SWR_REBEL_PLAN_LEAF: worth of one reputation point of objective PROGRESS in
+ *  the position score. A scored point is worth 6 (boardEval), so stay below it. */
+const REBEL_PLAN_LEAF: number = (() => {
+  try {
+    const v = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.SWR_REBEL_PLAN_LEAF;
+    if (v !== undefined && Number.isFinite(Number(v))) return Number(v);
+  } catch { /* browser */ }
+  return 4;
+})();
 
 function envInt(name: string, dflt: number): number {
   try {
@@ -469,6 +480,9 @@ function leafValue(c: GameState, side: Side, refWeight = 1): number {
   if (c.winner === side) return 1;
   if (c.winner && c.winner !== side) return 0;
   let v = leafEvaluate(c, side);
+  // Credit half-finished objectives, so a move that pays off in two or three
+  // rounds can win the comparison. Rebel only: the Empire cannot see the hand.
+  if (side === 'Rebel' && REBEL_PLAN_LEAF > 0) v += REBEL_PLAN_LEAF * rebelPlanValue(c);
   if (!c.rebelBaseRevealed) {
     // Information term as BELIEF MASS, not raw count: ruling out a system a
     // human would actually pick (far, rebel-loyal) is worth more than ruling

@@ -62,7 +62,7 @@ console.log('\n[ the yield only counts when the flip is real ]');
 
 console.log('\n[ counterfactual: SWR_REBEL_LOYALTY_YIELD=0 ]');
 const out = execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--control'], {
-  env: { ...process.env, SWR_REBEL_LOYALTY_YIELD: '0' }, encoding: 'utf8',
+  env: { ...process.env, SWR_REBEL_LOYALTY_YIELD: '0', SWR_REBEL_PLAN: '0' }, encoding: 'utf8',
 });
 check('flag off reproduces the reported picks (Nal Hutta / Geonosis)', /PICK=nal-hutta,geonosis/.test(out), out.trim());
 

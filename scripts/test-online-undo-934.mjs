@@ -6,9 +6,6 @@
 //      ask, allow, refuse, withdraw, play on, several steps, undo twice.
 //   3. Secrecy: the trail never reaches either page.
 // Run: node scripts/test-online-undo-934.mjs
-// The games this replays were recorded without the base-shielding sabotage bonus.
-process.env.SWR_REBEL_SHIELD_BASE = '0';
-
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +17,7 @@ const { createGame, buildCatalog } = await import('../src/engine/setup.ts');
 const { makeRebellionCodec } = await import('../src/adapter/codec.ts');
 const { rebellionAdapter } = await import('../src/adapter/rebellionAdapter.ts');
 const { whyFinal, undoOffer } = await import('../src/adapter/undo.ts');
+const { redactStateForViewer } = await import('../src/adapter/redact.ts');
 const { trimView, mergeView, viewCursorQuery } = await import('../src/online/viewDelta.ts');
 const { newInitialState, setSeatAI } = await import('../functions/_lib/gameServer.ts');
 const { stepOnce, seedAI } = await import('../src/play/randomAI.ts');
@@ -55,7 +53,8 @@ console.log('[ what is final ]');
         && !b.map.systems[e.payload.to]?.units.some((u) => u.side === 'Empire')
         && !b.map.systems[e.payload.to]?.subjugated && b.map.systems[e.payload.to]?.loyalty !== 'imperial'
         && !(b.empireSearchedRuledOut ?? []).includes(e.payload.to) && !b.empire.probeHand?.some((p) => catalog.probes[p]?.systemId === e.payload.to)
-        && !(b.empireProbeRuledOut ?? []).includes(e.payload.to));
+        // What probes have ruled out is worked out in the Empire's own view, as whyFinal does.
+        && !(redactStateForViewer(b, 'Empire').empireProbeRuledOut ?? []).includes(e.payload.to));
       if (why) seen.final++;
       if (rolled) { seen.roll++; if (!why) bad.set('rolled', fresh.map((e) => e.kind).join()); }
       if (shown) { seen.reveal++; if (!why && !has('leader-pool-cap-eliminate')) bad.set('revealed', fresh.map((e) => e.kind).join()); }

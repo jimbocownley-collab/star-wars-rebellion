@@ -8,6 +8,9 @@
 // strikes with whatever ground fit, and the ground simply wasn't within reach;
 // see docs/ab-levers.md. Default OFF.
 // Run: node scripts/test-assault-sizing.mjs
+// The control arm needs the old loading order, which SWR_EMPIRE_FINISH also changes.
+process.env.SWR_EMPIRE_FINISH ??= '0';
+
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

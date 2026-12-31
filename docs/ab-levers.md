@@ -381,3 +381,13 @@ measured with `scripts/ai-strength/behaviour-metrics.mjs`. Not run under MCTS.
 | `SWR_EMPIRE_STYLE=hunt` (`?empire=hunt`) | off | against the old Rebel: base found 43.6% -> 49.0%, captured once found 43.6% -> 51.8%. Fails pinned opening tests. |
 | `SWR_EMPIRE_STYLE=swarm` (`?empire=swarm`) | off | no gain (captured once found 40.6%) |
 | `SWR_REBEL_CYCLE` | off | fewer objectives (3.61 -> 3.37) |
+
+### Forward planning and finishing the base (2026-12-31, `ai-improvements`)
+
+| Lever | Default | Result |
+|---|---|---|
+| `SWR_REBEL_PLAN` (weight, 25) | on | Assignment and targets favour missions that advance a held or undrawn objective. Heuristic, 800 games, seed 100: objectives 3.88 -> 4.12, first objective round 4.02 -> 3.38; weights 6 and 12 in between. |
+| `SWR_REBEL_PLAN_LEAF` (4) | on | Search position score credits objective progress. Tested together with the row above: MCTS both sides, fast-search, base game, 40 paired games: objectives 3.80 -> 4.38 (+0.57, SE 0.24), first objective 4.03 -> 3.35, Rebel wins 32 vs 31. |
+| `SWR_EMPIRE_FINISH` | on | Assault a revealed base only at >= 1.0x its ground strength (or as a last chance), troops loaded first, staging favours new ground. Reveal rig, heuristic, 130 boards x 4 dice seeds: captures 132 -> 154 of 520; assaults under 0.7x 157 -> 37. Tuned on even boards (77 -> 90), confirmed on odd (55 -> 64). |
+
+The rig now takes `--seed` (fresh dice; before, every seed replayed the same game) and `--split even|odd`.

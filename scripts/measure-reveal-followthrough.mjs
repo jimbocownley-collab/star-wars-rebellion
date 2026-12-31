@@ -21,6 +21,7 @@ process.env.SWR_MCTS_MS ??= '600000'; // pull-bounded, not clock-bounded: the [v
 const { register } = await import('tsx/esm/api'); register();
 const { createGame } = await import('../src/engine/setup.ts');
 const codec = await import('../src/engine/codec.ts');
+const { nextInt } = await import('../src/engine/rng.ts');
 const AI = await import('../src/play/randomAI.ts');
 const mcts = await import('../src/play/mctsAI.ts');
 const j = (p) => JSON.parse(readFileSync(join(ROOT, 'assets', p), 'utf8'));
@@ -42,6 +43,9 @@ for (const f of readdirSync(dir).filter((x) => x.endsWith('.json')).map((f) => (
   } catch { /* skip */ }
   if (logs.length >= NLOGS) break;
 }
+// --split even|odd: tune on one half of the boards, confirm on the other.
+const SPLIT = arg('--split', null);
+if (SPLIT) logs.splice(0, logs.length, ...logs.filter((_, k) => k % 2 === (SPLIT === 'even' ? 0 : 1)));
 function revealState(L, catalog) {
   for (const s of [...L.snapshots.filter((x) => x.at === 'base-reveal'), ...L.snapshots.filter((x) => x.at !== 'base-reveal')]) {
     try { const G = codec.decode(snapshotToCodec(s.state), catalog); if (G.rebelBaseRevealed) return G; } catch { /* skip */ }
@@ -53,6 +57,7 @@ function install(arm) {
   else { AI.setCommandPolicyOverride('Empire', null); AI.setCommandPolicyOverride('Rebel', null); }
 }
 function playForward(G, arm, seed) {
+  if (process.argv.includes('--seed')) for (let k = 0; k < (seed % 997) + 1; k++) nextInt(G.rng, 6); // fresh dice per --seed
   install(arm); AI.seedAI(seed); mcts.seedMCTS?.(seed * 29 + 3);
   const base = G.rebelBaseSystemId; const dist = bfs(G.catalog.adjacency, base);
   const count = (pred) => { let n = 0; for (const [sid, ss] of Object.entries(G.map.systems)) for (const u of ss.units ?? []) if (u.side === 'Empire' && isMobileGround(G, u) && pred(dist[sid] ?? 99)) n++; return n; };
@@ -102,7 +107,7 @@ for (const { path, L } of logs) {
   for (const arm of arms) {
     const G = revealState(L, seedGame.catalog); if (!G) continue;
     const t0 = Date.now();
-    const r = playForward(G, arm, 20260904 + i);
+    const r = playForward(G, arm, Number(arg('--seed', 20260904)) + i);
     results.push({ log: path.split('/').pop(), arm: LABEL ?? arm, revealT: r.rounds[0].t, ...r, ms: Date.now() - t0 });
     process.stderr.write(`[${i}/${logs.length}] ${arm.padEnd(9)} reveal t${r.rounds[0].t} -> capture=${r.captured} assaults=${r.assaults} within1: ${r.rounds.map((x) => x.within1).join('>')}  (${((Date.now() - t0) / 1000).toFixed(0)}s)${r.stuck ? ' STUCK ' + r.stuck : ''} winner=${r.winner}\n`);
     writeFileSync(OUT.startsWith('/') ? OUT : join(ROOT, OUT), JSON.stringify(results));
