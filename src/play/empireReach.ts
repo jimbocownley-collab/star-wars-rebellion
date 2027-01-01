@@ -38,6 +38,28 @@ const ARMY_COVER_STRIKE: number = envNum('SWR_ARMY_COVER_STRIKE', 3);
 /** 0 = treat every possible base as equally likely (to measure the odds). */
 const ARMY_COVER_ODDS: boolean = envNum('SWR_ARMY_COVER_ODDS', 1) === 1;
 
+/** SWR_CHASE: after the base has moved, size a landing on a suspect to the
+ *  garrison the base would have there, instead of sending the whole army. The
+ *  new base starts empty: in recorded games it held 1 strength of ground a round
+ *  later, 7.5 after two and 12 after three, and people searched 1.8 suspects a
+ *  round with 4 units each where the AI sent 9 units to 1.2. */
+export const CHASE: boolean = envNum('SWR_CHASE', 1) === 1;
+/** Leaders kept for moves, beyond the usual, while suspects are in reach. */
+export const CHASE_LEADERS: number = envNum('SWR_CHASE_LEADERS', 1);
+/** SWR_KNOWN_EMPTY: the Empire's own starting worlds cannot hold the base; their
+ *  probe cards left the game at setup. */
+const KNOWN_EMPTY: boolean = envNum('SWR_KNOWN_EMPTY', 1) === 1;
+const startMemo = new WeakMap<object, ReadonlySet<string>>();
+const NONE: ReadonlySet<string> = new Set();
+export function neverTheBase(G: GameState): ReadonlySet<string> {
+  if (!KNOWN_EMPTY) return NONE;
+  const first = G.turnLog.find((e) => e.kind === 'setup');
+  if (!first) return NONE;
+  let out = startMemo.get(first);
+  if (!out) startMemo.set(first, out = new Set((first.payload as { imperialLoyalty?: string[] } | undefined)?.imperialLoyalty ?? []));
+  return out;
+}
+
 const typeOf = (G: GameState, u: { typeId: string }) => G.catalog.unitTypes[u.typeId];
 const strength = (G: GameState, u: { typeId: string }): number => {
   const t = typeOf(G, u);
@@ -50,7 +72,7 @@ const mobileGround = (G: GameState, u: UnitInstance): boolean => {
 
 /** The Empire sees a move happen, though not where to. */
 const movedMemo = new WeakMap<GameState, { len: number; moved: boolean }>();
-function baseHasMoved(G: GameState): boolean {
+export function baseHasMoved(G: GameState): boolean {
   const m = movedMemo.get(G);
   let moved = m?.moved ?? false;
   for (let i = m && m.len <= G.turnLog.length ? m.len : 0; !moved && i < G.turnLog.length; i++) {
@@ -137,7 +159,10 @@ function twoJumps(G: GameState, sid: SystemId): SystemId[] {
   }
   return out;
 }
-const share = (near: number, need: number) => Math.min(1, near / need);
+/** Strength to aim for, in garrisons. A landing that only matches it is a coin
+ *  flip, and a base found by a weak one mostly gets away. */
+const ARMY_COVER_NEED: number = envNum('SWR_ARMY_COVER_NEED', 1.5);
+const share = (near: number, need: number) => Math.min(1, near / (need * ARMY_COVER_NEED));
 
 function total(G: GameState, c: Cover, changed: ReadonlyMap<SystemId, number> | null, without: SystemId | null): number {
   let v = 0, mass = 0;

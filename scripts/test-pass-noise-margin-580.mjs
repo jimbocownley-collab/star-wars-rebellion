@@ -35,6 +35,9 @@ process.env.SWR_EMPIRE_FINISH ??= '0';
 process.env.SWR_EMPIRE_CARDS ??= '0';
 process.env.SWR_ARMY_COVER ??= '0';
 process.env.SWR_STATION_TROOPS ??= '0';
+process.env.SWR_STRONG_LANDING ??= '0';
+process.env.SWR_CHASE ??= '0';
+process.env.SWR_KNOWN_EMPTY ??= '0';
 
 // These controls need the old search, whose rollouts replay the live dice.
 process.env.SWR_MCTS_HONEST ??= '0';

@@ -31,7 +31,7 @@ import { missionTargets, missionRevealIsPointless, baseCouldBeAt } from '../engi
 export { missionRevealIsPointless } from '../engine/missionTargets';
 import { planGain } from './objectivePlan';
 import { bestProject, playEmpireCard, scoutingTies } from './empireCards';
-import { ARMY_COVER, ARMY_COVER_DEPLOY, armyCover, coverDeployGain, coverGain } from './empireReach';
+import { ARMY_COVER, ARMY_COVER_DEPLOY, CHASE, CHASE_LEADERS, armyCover, baseHasMoved, coverDeployGain, coverGain, neverTheBase } from './empireReach';
 import { COST_OBJECTIVES, objectiveProgress, objectiveConditionMet, objectiveReputationGain } from '../engine/objectives';
 // Empire strike-fleet plan layer (#539) — a stateful delivery executor recomputed
 // pure from public state each turn. Env-gated (SWR_EMPIRE_PLANNER=1); off by
@@ -390,6 +390,7 @@ function isUnsearchedBaseCandidate(G: GameState, sid: SystemId): boolean {
   if (G.rebelBaseRevealed || sid === 'coruscant') return false;
   const ss = G.map.systems[sid];
   if (!ss || ss.destroyed || !G.catalog.systems[sid]) return false;
+  if (neverTheBase(G).has(sid)) return false;
   if ((G.empire.probeHand ?? []).some((pid) => G.catalog.probes[pid]?.systemId === sid)) return false;
   if (empireSearchedSet(G).has(sid)) return false;
   if (ss.loyalty === 'imperial' || ss.subjugated) return false;
@@ -3330,9 +3331,63 @@ const envNum = (k: string, d: number): number => {
 const STATION_TROOPS = envNum('SWR_STATION_TROOPS', 1) === 1;
 const DETACH_GROUND = envNum('SWR_DETACH_GROUND', 2);
 const DETACH_FIGHTERS = envNum('SWR_DETACH_FIGHTERS', 2);
+/** SWR_CHASE: ground units one neighbour has to send to beat the garrison the
+ *  base would have at this suspect, strongest first; null when the rule does not
+ *  apply or no single neighbour can. */
+function chaseDetachment(G: GameState, target: SystemId): { from: SystemId; ground: number } | null {
+  if (!CHASE || G.rebelBaseRevealed || !baseHasMoved(G) || !isUnsearchedBaseCandidate(G, target)) return null;
+  const ss = G.map.systems[target];
+  if (ss.units.some((u) => u.side === 'Rebel' && G.catalog.unitTypes[u.typeId]?.theater === 'space')) return null; // a fight on the way in
+  const garrison = rebelGarrisonIfBase(G, target);
+  const need = garrison > 0 ? 1.5 * garrison + 1 : 1;
+  let best: { from: SystemId; ground: number; spare: number } | null = null;
+  for (const from of G.catalog.adjacency[target] ?? []) {
+    if ((G.empire.leadersOnBoard[from] ?? []).length > 0) continue;
+    const src = G.map.systems[from];
+    const mine = (src?.units ?? []).filter((u) => u.side === 'Empire');
+    const cap = mine.reduce((n, u) => { const t = G.catalog.unitTypes[u.typeId]; return n + (t && !t.transport.immobile && u.typeId !== 'death-star' ? t.transport.capacity ?? 0 : 0); }, 0);
+    const held = src.subjugated || (src.loyalty === 'imperial' && (G.catalog.systems[from]?.resources?.length ?? 0) > 0) ? 1 : 0;
+    const ground = mine.filter((u) => { const t = G.catalog.unitTypes[u.typeId]; return t?.theater === 'ground' && t.class !== 'structure' && !t.transport.immobile; })
+      .map((u) => unitStrength(G, u)).sort((a, b) => b - a);
+    const max = Math.min(cap, ground.length - held);
+    let s = 0, k = 0;
+    while (k < max && s < need) s += ground[k++];
+    if (k === 0 || s < need) continue;
+    const spare = ground.length - k;
+    if (!best || spare > best.spare) best = { from, ground: k, spare };
+  }
+  return best;
+}
+/** SWR_STRONG_LANDING: on a suspect, send everything in reach when that beats
+ *  the garrison the base would have there. The detachment rule sent two ground
+ *  units to every suspect while more than five were left,
+ *  and a base found by a weak landing mostly gets away. 0 = off. */
+const STRONG_LANDING = envNum('SWR_STRONG_LANDING', 1) === 1;
+function strongLanding(G: GameState, target: SystemId): boolean {
+  if (!STRONG_LANDING || G.rebelBaseRevealed || !isUnsearchedBaseCandidate(G, target)) return false;
+  const garrison = rebelGarrisonIfBase(G, target);
+  if (garrison < 4) return false; // a detachment is enough
+  let s = 0;
+  for (const from of G.catalog.adjacency[target] ?? []) {
+    if ((G.empire.leadersOnBoard[from] ?? []).length > 0) continue;
+    const src = G.map.systems[from];
+    let cap = 0; const ground: number[] = [];
+    for (const u of src?.units ?? []) {
+      const t = G.catalog.unitTypes[u.typeId];
+      if (u.side !== 'Empire' || !t || t.transport.immobile) continue;
+      if (t.theater === 'ground' && t.class !== 'structure') ground.push(unitStrength(G, u));
+      else if (u.typeId !== 'death-star') cap += t.transport.capacity ?? 0;
+    }
+    const held = src.subjugated || (src.loyalty === 'imperial' && (G.catalog.systems[from]?.resources?.length ?? 0) > 0) ? 1 : 0;
+    s += ground.sort((a, b) => b - a).slice(0, Math.max(0, Math.min(cap, ground.length - held))).reduce((a, b) => a + b, 0);
+  }
+  return s >= garrison;
+}
 /** Does SWR_DETACHMENT size an Empire move to `targetSystemId`? */
 export function detachmentApplies(G: GameState, targetSystemId: SystemId): boolean {
   if (!DETACHMENT || G.rebelBaseRevealed) return false;
+  if (chaseDetachment(G, targetSystemId)) return true;
+  if (strongLanding(G, targetSystemId)) return false;
   if ((G.map.systems[targetSystemId]?.units ?? []).some((u) => u.side === 'Rebel')) return false;
   if (searchInForceTarget(G, targetSystemId)) return false;
   if (SEARCH_IN_FORCE) {
@@ -3799,11 +3854,16 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
   const usedMissions = new Set<string>();
   // Computed once: board-derived and unchanged by which missions we assign.
   const rebelStrikeReserveWanted = side === 'Rebel' && rebelStrikeTargetExists(G);
+  // SWR_CHASE: with two or more suspects in reach of a base that has just moved,
+  // keep another leader for landing on them.
+  const chaseReserve = side === 'Empire' && CHASE && CHASE_LEADERS > 0 && !G.rebelBaseRevealed && baseHasMoved(G)
+    && empireLiveBaseCandidates(G).filter((sid) => plannedMoveOrders(G, 'Empire', sid).some((o) => o.unitInstanceIds.length > 0)).length >= 2
+    ? CHASE_LEADERS : 0;
   while (true) {
     const available = (f.leaderPool as LeaderId[]).filter((lid) => !usedLeaders.has(lid));
     if (available.length === 0) break;
     // Empire reserve: stop if we'd leave fewer than EMPIRE_RESERVE_LEADERS in pool.
-    if (side === 'Empire' && f.leaderPool.length - usedLeaders.size <= empireReserveLeaders(f.leaderPool.length)) break;
+    if (side === 'Empire' && f.leaderPool.length - usedLeaders.size <= empireReserveLeaders(f.leaderPool.length) + chaseReserve) break;
     // REBEL STRIKE RESERVE (the alpha-strike prerequisite). Activating a system
     // needs a leader from the POOL, but the planner happily committed all 4 to
     // missions — measured leaderPool=0 / activate-actions=0 at Command, which
@@ -4034,6 +4094,7 @@ export function plannedMoveOrders(
   // SWR_DETACHMENT: one source sends a detachment. Try the source with the
   // most ground first (a land grab needs a trooper), then the most fighters.
   const detach = side === 'Empire' && detachmentApplies(G, targetSystemId);
+  const chase = detach ? chaseDetachment(G, targetSystemId) : null;
   let detachSent = false;
   if (detach) {
     const count = (sid: string, pred: (t: NonNullable<GameState['catalog']['unitTypes'][string]>) => boolean) =>
@@ -4044,6 +4105,7 @@ export function plannedMoveOrders(
     const key = (sid: string) => count(sid, (t) => t.theater === 'ground' && t.class !== 'structure') * 100
       + count(sid, (t) => !!t.transport.restriction) * 10 + count(sid, (t) => t.transport.capacity > 0);
     sources.sort((a, b) => key(b) - key(a));
+    if (chase) sources.sort((a, b) => Number(b === chase.from) - Number(a === chase.from));
   }
   for (const fromId of sources) {
     if (detachSent) break;
@@ -4178,7 +4240,7 @@ export function plannedMoveOrders(
     // the carrier capacity first and fighters ride on what is left.
     const groundFirst = side === 'Empire' && (((ASSAULT_SIZING || empireFinishOn())
       && G.rebelBaseRevealed && targetSystemId === G.rebelBaseSystemId)
-      || searchInForceTarget(G, targetSystemId));
+      || searchInForceTarget(G, targetSystemId) || strongLanding(G, targetSystemId));
     if (groundFirst) {
       for (const u of groundCandidates) {
         if (used >= capacity) break;
@@ -4204,7 +4266,10 @@ export function plannedMoveOrders(
       // Ground first (a land grab needs it), then fighters, then the smallest
       // carrier set that holds them. Everything else stays where it is.
       const totalCap = capitalShips.reduce((a, u) => a + (G.catalog.unitTypes[u.typeId]?.transport.capacity ?? 0), 0);
-      const g = groundCandidates.slice(0, Math.max(0, Math.min(DETACH_GROUND, totalCap)));
+      // For a suspect after a base move: as many as its garrison calls for,
+      // strongest first once there is one to beat.
+      const pool = chase ? [...ground].sort((a, b) => unitStrength(G, b) - unitStrength(G, a)).slice(0, groundCandidates.length) : groundCandidates;
+      const g = pool.slice(0, Math.max(0, Math.min(chase ? Math.max(chase.ground, DETACH_GROUND) : DETACH_GROUND, totalCap)));
       const fi = fighters.slice(0, Math.max(0, Math.min(DETACH_FIGHTERS, totalCap - g.length)));
       const need = g.length + fi.length;
       const cap = (u: { typeId: string }) => G.catalog.unitTypes[u.typeId]?.transport.capacity ?? 0;

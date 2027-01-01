@@ -216,6 +216,11 @@ export function resetEmpireSearchedForBaseMove(G: GameState): void {
   G.empireSearchedRuledOut = [];
   // A Long Range Probe "yes" named the OLD location (#850).
   delete G.empireBaseConfirmed;
+  // RR p.11: a new base cannot go where there are Imperial units of any kind, so
+  // a world with only ships over it when the base moved is ruled out as well.
+  for (const [id, ss] of Object.entries(G.map.systems)) {
+    if (id !== G.rebelBaseSystemId && id !== 'rebel-base-space' && ss.units.some((u) => u.side === 'Empire')) G.empireSearchedRuledOut.push(id);
+  }
   recordEmpireSearched(G);
 }
 

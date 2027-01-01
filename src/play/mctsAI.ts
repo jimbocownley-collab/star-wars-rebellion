@@ -39,7 +39,7 @@ import { bestCommandAction, tryCommandAction, stepOnce, assignmentCandidates, ty
 import { rankCandidates, rankerPriors, RANKER_PRIOR_W, RANKER_TOPK, getRankerFinal } from './candidateRanker';
 import { evaluate, leafEvaluate } from './boardEval';
 import { rebelPlanValue } from './objectivePlan';
-import { BASE_ODDS, baseWeights } from './empireReach';
+import { BASE_ODDS, baseWeights, neverTheBase } from './empireReach';
 
 // ---------------------------------------------------------------------------
 // Enablement flag. SHIPPED DEFAULT-ON in the browser (John's call after the
@@ -229,6 +229,7 @@ export function baseCandidates(G: GameState): SystemId[] {
     if (sys) ruledOut.add(sys);
   }
   for (const sid of G.empireSearchedRuledOut ?? []) ruledOut.add(sid);
+  for (const sid of neverTheBase(G)) ruledOut.add(sid);
   const universe = new Set<string>();
   for (const p of Object.values(G.catalog.probes)) if (p?.systemId) universe.add(p.systemId);
   const out: SystemId[] = [];

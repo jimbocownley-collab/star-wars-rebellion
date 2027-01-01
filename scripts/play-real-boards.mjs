@@ -13,6 +13,7 @@ const arg = (k, d) => { const i = process.argv.indexOf(k); return i >= 0 ? proce
 const TURN = Number(arg('--turn', 3)), SEED = Number(arg('--seed', 1)), SPLIT = arg('--split', null), MAX = Number(arg('--logs', 400));
 const HUMAN = arg('--human', 'Empire');
 const MCTS = process.argv.includes('--mcts');
+const ROUNDS = Number(arg('--rounds', 99)); // stop after this many rounds
 if (MCTS) { process.env.SWR_MCTS_BUDGET ??= '24'; process.env.SWR_MCTS_HORIZON ??= '2'; process.env.SWR_MCTS_MS ??= '600000'; }
 const BASEGAME = process.argv.includes('--base-game');
 const { register } = await import('tsx/esm/api'); register();
@@ -37,7 +38,7 @@ if (mcts) for (const side of ['Rebel', 'Empire']) {
   });
 }
 const boards = []; const seen = new Set();
-for (const f of readdirSync(join(ROOT, 'logs')).filter((x) => x.endsWith('.json')).sort()) {
+if (!arg('--boards', null)) for (const f of readdirSync(join(ROOT, 'logs')).filter((x) => x.endsWith('.json')).sort()) {
   try {
     const L = readGameLog(join(ROOT, 'logs', f));
     if (L.humanSide !== HUMAN || seen.has(L.gameId)) continue;
@@ -51,6 +52,10 @@ for (const f of readdirSync(join(ROOT, 'logs')).filter((x) => x.endsWith('.json'
   } catch { /* unreadable log */ }
   if (boards.length >= MAX) break;
 }
+// --dump-moves f.json saves the position at the start of the round after a found
+// base moved; --boards f.json plays on from such a file instead of the archive.
+const DUMP = arg('--dump-moves', null), dumped = [];
+if (arg('--boards', null)) { boards.length = 0; boards.push(...JSON.parse(readFileSync(arg('--boards'), 'utf8')).slice(0, MAX)); }
 const use = SPLIT ? boards.filter((_, i) => i % 2 === (SPLIT === 'even' ? 0 : 1)) : boards;
 const rows = [];
 /** Ground strength on, beside and two jumps from the base when it is found. */
@@ -65,20 +70,28 @@ for (const [i, b] of use.entries()) {
   for (let k = 0; k <= SEED * 7 + i % 5; k++) nextInt(G.rng, 6);
   AI.seedAI(SEED * 1009 + i); mcts?.seedMCTS(SEED * 2003 + i);
   if (G.phase === 'Refresh' && !G.pendingChoice) phases.resumeRefreshTurnStart(G); // the snapshot is taken mid-Refresh
-  const rep0 = G.reputationMarker; let found = null, steps = 0, wasFound = false; const finds = [];
-  while (!G.isGameOver && steps++ < 20000) {
+  const rep0 = G.reputationMarker; let found = null, steps = 0, wasFound = false, movedIn = 0; const finds = [], chases = [], t0 = G.timeMarker;
+  while (!G.isGameOver && steps++ < 20000 && G.timeMarker < t0 + ROUNDS) {
     if (!AI.stepOnce(G, G.currentPlayer) && !AI.stepOnce(G, G.currentPlayer === 'Rebel' ? 'Empire' : 'Rebel')) break;
+    if (movedIn && G.timeMarker > movedIn && G.phase === 'Assignment' && !G.pendingChoice && !G.isGameOver) {
+      // Could the Empire land troops on the moved base this round?
+      const lands = (AI.plannedMoveOrders(G, 'Empire', G.rebelBaseSystemId) ?? []).some((o) => o.unitInstanceIds.some((id) => G.catalog.unitTypes[G.map.systems[o.fromSystemId].units.find((u) => u.instanceId === id)?.typeId]?.theater === 'ground'));
+      chases.push({ t: G.timeMarker, lands, left: G.reputationMarker - G.timeMarker });
+      if (DUMP && !G.rebelBaseRevealed && G.reputationMarker - G.timeMarker >= 2) dumped.push({ f: `${b.f}@${SEED}@${G.timeMarker}`, text: codec.encode(G) });
+      movedIn = 0;
+    }
     if (found === null && G.rebelBaseRevealed) found = G.timeMarker;
     if (G.rebelBaseRevealed !== wasFound) { // found, or moved away: what stood where
       wasFound = G.rebelBaseRevealed;
       if (wasFound) finds.push({ t: G.timeMarker, phase: G.phase, base: G.rebelBaseSystemId, ...standing(G), rm: !!(G.rapidMobilizationPending ?? G.pendingRapidMobilization) });
-      else if (finds.length) finds[finds.length - 1].movedAt = G.timeMarker;
+      else if (finds.length) { finds[finds.length - 1].movedAt = G.timeMarker; movedIn = G.timeMarker; }
     }
   }
   const cards = G.turnLog.filter((e) => e.kind === 'action-card-play' && e.side === 'Empire' && e.turn >= TURN && e.payload?.timing === 'Assignment').map((e) => `${e.payload.cardId}@${e.turn}`);
-  rows.push({ f: b.f, cards, rep: rep0 - G.reputationMarker, end: G.timeMarker, found, finds, winner: G.winner ?? null, reason: G.winReason ?? null });
+  rows.push({ f: b.f, t0, cards, rep: rep0 - G.reputationMarker, end: G.timeMarker, found, finds, chases, winner: G.winner ?? null, reason: G.winReason ?? null });
   if (arg('--out', null)) writeFileSync(arg('--out'), JSON.stringify(rows));
 }
+if (DUMP) { writeFileSync(DUMP, JSON.stringify(dumped)); console.log(`positions after a move: ${dumped.length}`); }
 const n = rows.length, avg = (g) => (rows.reduce((a, r) => a + g(r), 0) / n).toFixed(2);
 if (mcts) console.log('ms per decision', Object.entries(timing).map(([k, v]) => `${k} ${Math.round(v.ms / Math.max(1, v.n))}`).join('  '));
 console.log(`boards ${n}  reputation gained ${avg((r) => r.rep)}  per round ${avg((r) => r.rep / Math.max(1, r.end - TURN + 1))}  rounds lasted ${avg((r) => r.end - TURN)}  base found ${rows.filter((r) => r.found !== null).length}  captured ${rows.filter((r) => r.winner === 'Empire').length}  Rebel won ${rows.filter((r) => r.winner === 'Rebel').length}  unfinished ${rows.filter((r) => !r.winner).length}  Empire cards ${avg((r) => r.cards.length)}`);

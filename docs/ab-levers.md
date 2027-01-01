@@ -538,3 +538,36 @@ of cover); marking down weak landings (297 -> 269, and 10 -> 8 of 42 under the
 search); not offering the search a weak landing on a likely base (8 -> 7 of 39).
 `SWR_BASE_ODDS=1` under the search, 50 boards: captured 16 -> 19, found 30 -> 29,
 so it stays off.
+
+### A strong first find, and the chase (`SWR_ARMY_COVER_NEED`, `SWR_STRONG_LANDING`, `SWR_CHASE`, 2027-01-01)
+
+| Lever | Default | Effect |
+|---|---|---|
+| `SWR_ARMY_COVER_NEED` | 1.5 (was 1) | Strength `SWR_ARMY_COVER` aims for, in garrisons. |
+| `SWR_STRONG_LANDING` | on | On any suspect, send everything in reach when that beats the garrison. The detachment rule capped it at two ground units while more than five suspects were left. |
+| `SWR_CHASE` / `SWR_CHASE_LEADERS` | on / 1 | After the base has moved, a landing takes what the new garrison calls for, and one more leader is kept for moves while two suspects are in reach. |
+| `SWR_KNOWN_EMPTY` | on | The Empire's own starting worlds are never suspects: their probe cards left the game. |
+
+Also, without a lever (RR p.11): a world with only Imperial ships over it when the
+base moves is now ruled out, as the base cannot move there.
+
+**What decides a find.** Strength on the ground when the base is found against the
+garrison: at least equal, that base falls about 75% of the time; less, about 20%.
+The same against the rules Rebel (429 finds) and the searching one (123). Leaders
+left over make no difference. A moved base was out of the army's reach in 66% of
+101 positions with four or more rounds left, and found in half of those within it.
+
+| Test, against step 2 (84809e4) | Strong first finds | Captured |
+|---|---|---|
+| held-back boards, rules both sides, 600 | 160 -> 235 | 289 -> 319 (+118/-88) |
+| held-back boards, search both sides, 100 | 17 -> 24 | 28 -> 36 (+20/-12, not significant) |
+| full games from setup, rules, 400 base | | 234 -> 241 (+70/-63) |
+| the same with the expansion | | 279 -> 282 (+54/-51) |
+
+**Tried and dropped:** covering a found base's escapes (it moves the round it is
+found; captured 192 -> 195 of 400); right-sized chase landings alone against the
+searching Rebel (25 -> 24 of 89); aiming for 2 or 3 garrisons; squared credit for
+partial strength.
+
+`scripts/play-real-boards.mjs` now records each find and move, and takes `--rounds`,
+`--dump-moves`, `--boards` and `--empire rules`.
