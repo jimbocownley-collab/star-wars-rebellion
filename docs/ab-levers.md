@@ -589,3 +589,21 @@ base and -0.7 expansion, Boba Fett? Where? -3.1 and -2.1; standard error 1.4 to
 Destroyer +2.0 expansion, Oversee Project -2.7 and -2.0. The recruit table adds
 what 552 recorded human Empires kept.
 
+
+Screen, 12,000 fresh rules games with every mix of the four switched on and off
+(effect on Empire win rate, standard error 0.9 to 1.1): recruit +1.8, project +0.6,
+Construct Death Star at 5 +0.7, Superlaser plan +0.8 at odds 0.05 and -0.1 at 0.15.
+
+| All four together, against step 3 (9478ecd) | Captured |
+|---|---|
+| 2,000 base games, rules, this branch's Rebel | 1192 -> 1279 (+387/-300) |
+| 2,000 base games, rules, the original Rebel (2ea1601) | 1347 -> 1424 (+376/-299) |
+| 2,000 expansion games, this branch's Rebel | 1322 -> 1361 (+337/-298, not significant) |
+| 2,000 expansion games, the original Rebel | 1443 -> 1486 (+300/-257, not significant) |
+| 80 base games, search both sides, the original Rebel | 40 -> 40 (+17/-17) |
+
+The search test is far too small to see a gain of four points; it shows no harm.
+
+**Playing two versions against each other in one process:** each copy of the engine
+numbers new units from the same start, so give one copy's counters an offset
+(`reseedInstanceCounters`) or a few games end up with two units sharing an id.
