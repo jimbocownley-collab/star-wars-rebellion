@@ -18,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 process.env.SWR_RANKER = '0';
+// The fitted value this test is about; the AI now gives the card less (see docs/ab-levers.md).
+process.env.SWR_DEATH_STAR_VALUE ??= '16.7';
 const { register } = await import('tsx/esm/api'); register();
 const { createGame } = await import('../src/engine/setup.ts');
 const AI = await import('../src/play/randomAI.ts');

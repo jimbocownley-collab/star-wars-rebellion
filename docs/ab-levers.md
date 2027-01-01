@@ -571,3 +571,21 @@ partial strength.
 
 `scripts/play-real-boards.mjs` now records each find and move, and takes `--rounds`,
 `--dump-moves`, `--boards` and `--empire rules`.
+
+### Choosing leaders and projects (`SWR_RECRUIT_RANK`, `SWR_PROJECT_RANK`, `SWR_LASER_PLAN`, 2027-01-01)
+
+| Lever | Default | Effect |
+|---|---|---|
+| `SWR_RECRUIT_RANK` | on | Keep the recruit card with the best value. It kept the first one that gave a leader. |
+| `SWR_PROJECT_RANK` | on | The same for the two projects Research and Development shows. |
+| `SWR_DEATH_STAR_VALUE` | 5 (was 16.7) | Assignment value of Construct Death Star. |
+| `SWR_LASER_PLAN` / `SWR_LASER_ODDS` / `SWR_LASER_COVER` | on / 0.05 / 0.8 | Superlaser Online gets a leader while the Death Star can land on a suspect this round, the landing counts as full strength, and it fires on the revealed base first. Before, it got one only with the station already over a target. |
+
+**Where the values come from.** The old picks were effectively random, so 12,000
+games of 9478ecd measure each card: win rate when kept against when put back.
+Local Rumors (Yularen) +4.7 base and +3.7 expansion, Catch Them By Surprise +4.1
+base and -0.7 expansion, Boba Fett? Where? -3.1 and -2.1; standard error 1.4 to
+1.7. Projects: Construct Factory +2.5 base, Interdictor +3.6 and Super Star
+Destroyer +2.0 expansion, Oversee Project -2.7 and -2.0. The recruit table adds
+what 552 recorded human Empires kept.
+

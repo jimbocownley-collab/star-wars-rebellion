@@ -31,7 +31,11 @@ import { missionTargets, missionRevealIsPointless, baseCouldBeAt } from '../engi
 export { missionRevealIsPointless } from '../engine/missionTargets';
 import { planGain } from './objectivePlan';
 import { bestProject, playEmpireCard, scoutingTies } from './empireCards';
-import { ARMY_COVER, ARMY_COVER_DEPLOY, CHASE, CHASE_LEADERS, armyCover, baseHasMoved, coverDeployGain, coverGain, neverTheBase } from './empireReach';
+import {
+  DEATH_STAR_VALUE, LASER_ODDS, LASER_PLAN, PROJECT_RANK, RECRUIT_RANK, bestProjectToKeep, bestRecruitCard, bestRecruitLeader,
+  laserReady, stationsAt,
+} from './empireChoices';
+import { ARMY_COVER, ARMY_COVER_DEPLOY, CHASE, CHASE_LEADERS, armyCover, baseHasMoved, baseOdds, coverDeployGain, coverGain, neverTheBase } from './empireReach';
 import { COST_OBJECTIVES, objectiveProgress, objectiveConditionMet, objectiveReputationGain } from '../engine/objectives';
 // Empire strike-fleet plan layer (#539) — a stateful delivery executor recomputed
 // pure from public state each turn. Env-gated (SWR_EMPIRE_PLANNER=1); off by
@@ -1165,7 +1169,7 @@ const EMPIRE_VALUES_CALIBRATED: Record<string, number> = {
   'subversion-original': 5.1, 'planetary-conquest': 5.2, 'draw-them-out': 4.5, 'were-the-bait': 7.3,
   'exploit-weakness': 6.7,
   // projects / builds
-  'construct-death-star': 16.7, 'construct-factory': 7.1, 'construct-super-star-destroyer': 8.5, 'oversee-project': 5.1,
+  'construct-death-star': DEATH_STAR_VALUE, 'construct-factory': 7.1, 'construct-super-star-destroyer': 8.5, 'oversee-project': 5.1,
   'superlaser-online': 11.3, 'interdictor-development': 8, 'deployment': 8.6, 'address-delays': 5.7,
   'single-reactor-ignition': 5.9, 'double-our-efforts': 5, 'secret-weapons-research': 5.1, 'imperial-promotion': 4.9,
   'imperial-might': 4.9,
@@ -2387,6 +2391,12 @@ export function empireMissionTargetScore(G: GameState, missionId: string, target
   if ((missionId === 'superlaser-online' || missionId === 'single-reactor-ignition')
     && baseCouldBeAt(G, targetSysId)
     && !(sysState?.units ?? []).some((u) => u.side === 'Rebel') && sysState?.loyalty !== 'rebel') s -= 100;
+  // SWR_LASER_PLAN: the base's own system wins the game. Anything else waits
+  // while the Death Star can still land on a likely base this round.
+  if (LASER_PLAN && missionId === 'superlaser-online') {
+    if (G.rebelBaseRevealed && targetSysId === G.rebelBaseSystemId) s += 500;
+    else if (laserTarget(G)) s -= 100;
+  }
   const gain = EMPIRE_LOYALTY_GAIN[missionId] ?? 0;
   if (LOYALTY_YIELD && gain > 0) {
     s += resourceWeight * 2;
@@ -3786,7 +3796,8 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
     // get. A mission whose best reveal can't even beat passing is not worth a
     // leader — leaving that leader in the pool at least lets it activate.
     const reveal = bestRevealTarget(G, side, missionId, baseDist);
-    const wouldStrand = ASSIGN_GATE_ENABLED
+    const laser = side === 'Empire' && missionId === 'superlaser-online' ? laserTarget(G) : null;
+    const wouldStrand = laser ? false : ASSIGN_GATE_ENABLED
       ? (!reveal || reveal.revealScore <= PASS_ACTION_SCORE)
       // Legacy behavior: only the "no legal target at all" half of the check,
       // ignoring both the pointless filter and the reveal's actual score.
@@ -3842,7 +3853,7 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
       planBonus = Math.min(10, Math.max(0, planW
         * planGain(G, reveal.targetSystemId, missionId === 'sabotage' ? 'sabotage' : 'loyalty')));
     }
-    const score = baseValue + leaderBonus + planBonus - used.length * 0.5;
+    const score = baseValue + leaderBonus + planBonus + (laser ? 20 * laser.odds : 0) - used.length * 0.5;
     return { missionId, leaderIds: used, score, leaderSkillSum: sum };
   };
 
@@ -4138,6 +4149,7 @@ export function plannedMoveOrders(
     // revealed base, which is the one place it is supposed to be risked.
     const dsUnsafeHere = DEATH_STAR_CAUTION
       && !(G.rebelBaseRevealed && targetSystemId === G.rebelBaseSystemId)
+      && !(side === 'Empire' && laserReady(G) && !G.rebelBaseRevealed && empireLiveBaseCandidates(G).includes(targetSystemId))
       && ((G.map.systems[targetSystemId]?.units ?? []).some((u) =>
             u.side !== side && G.catalog.unitTypes[u.typeId]?.theater === 'space')
         || (G.catalog.adjacency[targetSystemId] ?? []).some((adjId) =>
@@ -4338,6 +4350,36 @@ export function plannedMoveOrders(
   return orders;
 }
 
+/** Do these orders leave a finished Death Star at the target? */
+function stationArrives(G: GameState, target: SystemId, orders: readonly phases.MoveOrder[]): boolean {
+  const isDs = (u: { side: Side; typeId: string }) => u.side === 'Empire' && u.typeId === 'death-star';
+  return (G.map.systems[target]?.units ?? []).some(isDs)
+    || orders.some((o) => (G.map.systems[o.fromSystemId]?.units ?? []).some((u) => isDs(u) && o.unitInstanceIds.includes(u.instanceId)));
+}
+
+/** SWR_LASER_PLAN: where the Death Star could land this round and fire Superlaser
+ *  Online, and the chance the base is there. Hidden base: only a suspect that
+ *  troops reach too, because the landing is what reveals it. */
+export function laserTarget(G: GameState): { systemId: SystemId; odds: number } | null {
+  if (!laserReady(G)) return null;
+  const at = stationsAt(G);
+  if (at.length === 0) return null;
+  const inReach = (sid: SystemId) => at.some((d) => d === sid || (G.catalog.adjacency[sid] ?? []).includes(d));
+  const base = G.rebelBaseRevealed ? G.rebelBaseSystemId : null;
+  if (base) return inReach(base) && stationArrives(G, base, plannedMoveOrders(G, 'Empire', base)) ? { systemId: base, odds: 1 } : null;
+  const live = empireLiveBaseCandidates(G);
+  const odds = baseOdds(G, live);
+  let best: { systemId: SystemId; odds: number } | null = null;
+  for (const sid of live) {
+    const p = odds.get(sid) ?? 0;
+    if (p < LASER_ODDS || (best && p <= best.odds) || !inReach(sid)) continue;
+    const orders = plannedMoveOrders(G, 'Empire', sid);
+    const troops = orders.some((o) => (G.map.systems[o.fromSystemId]?.units ?? []).some((u) => o.unitInstanceIds.includes(u.instanceId) && G.catalog.unitTypes[u.typeId]?.theater === 'ground'));
+    if (troops && stationArrives(G, sid, orders)) best = { systemId: sid, odds: p };
+  }
+  return best;
+}
+
 /** #539 (SWR_SEARCH_IN_FORCE): likely-base candidates the Empire can only land
  *  on weakly right now, with an army in reserve and a staging move on offer.
  *  Their landing is priced down and moving ground next to them is rewarded, so
@@ -4350,7 +4392,9 @@ export function empireWeakSearchTargets(G: GameState): Set<string> | null {
     weakSearchTargets = new Set();
     for (const c of empireLiveBaseCandidates(G)) {
       let delivered = 0;
-      for (const o of plannedMoveOrders(G, side, c)) {
+      const landing = plannedMoveOrders(G, side, c);
+      if (laserReady(G) && stationArrives(G, c, landing)) continue; // it can fire on arrival
+      for (const o of landing) {
         const src = G.map.systems[o.fromSystemId];
         for (const id of o.unitInstanceIds) {
           const u = src?.units.find((x) => x.instanceId === id);
@@ -4815,6 +4859,9 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
       // With a Rebel force at the capital's door that outnumbers its garrison,
       // getting into position waits; a landing that could win does not.
       if (cover) ts += ARMY_COVER * coverGain(G, cover, sysId, plannedHere, DEFEND_CORUSCANT && corThreat > corGarrison ? 0.25 : 1);
+      // SWR_LASER_PLAN: with the mission on a leader, taking the Death Star to the
+      // base is the win.
+      if (G.rebelBaseRevealed && sysId === G.rebelBaseSystemId && laserReady(G) && stationArrives(G, sysId, plannedHere)) ts += 200;
       // URGENCY: Empire's path to victory requires finding and invading
       // the base before reputation-time runs out. Tournament data showed
       // the AI picking endless mission reveals (score ~20+) over
@@ -5997,7 +6044,8 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       // (not already in play anywhere). Multi-leader cards list two.
       return (card?.leaderRequirement ?? []).some((lid) => phases.leaderRecruitable(G, side, lid));
     };
-    const recruitable = c.drawnIds.find(canRecruit);
+    const recruitable = side === 'Empire' && RECRUIT_RANK
+      ? bestRecruitCard(c.drawnIds.filter(canRecruit)) : c.drawnIds.find(canRecruit);
     if (recruitable) return phases.resolveRecruitActionCardPick(G, recruitable).ok;
     // No drawn card recruits anyone. RAW: dig deeper while allowed, so the AI
     // keeps drawing until it can recruit (or the deck runs dry). Only when it
@@ -6018,7 +6066,8 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       return (sk.diplomacy ?? 0) + (sk.intel ?? 0) + (sk.specOps ?? 0) + (sk.logistics ?? 0)
         + l.tacticValues.space + l.tacticValues.ground;
     };
-    const best = [...c.candidates].sort((x, y) => value(y) - value(x))[0];
+    const best = (side === 'Empire' && RECRUIT_RANK ? bestRecruitLeader(c.candidates) : undefined)
+      ?? [...c.candidates].sort((x, y) => value(y) - value(x))[0];
     return phases.resolveRecruitLeaderPick(G, best).ok;
   }
   // BuildPick is also bilateral during refresh — same fix.
@@ -7102,9 +7151,9 @@ function stepOnceInner(G: GameState, side: Side): boolean {
     return phases.resolveResearchAndDevelopmentOption(G, c.hasSabotage ? 'B' : 'A').ok;
   }
   if (G.pendingChoice && G.pendingChoice.kind === 'ResearchAndDevelopmentProjectPick' && side === 'Empire') {
-    // AI: keep the first card (heuristic — both project cards are valuable).
     const c = G.pendingChoice;
-    return phases.resolveResearchAndDevelopmentProjectPick(G, c.drawnIds[0]).ok;
+    const keep = PROJECT_RANK ? bestProjectToKeep(G, c.drawnIds) : undefined;
+    return phases.resolveResearchAndDevelopmentProjectPick(G, keep ?? c.drawnIds[0]).ok;
   }
   if (G.pendingChoice && G.pendingChoice.kind === 'OverseeProjectPick' && side === 'Empire') {
     const c = G.pendingChoice;

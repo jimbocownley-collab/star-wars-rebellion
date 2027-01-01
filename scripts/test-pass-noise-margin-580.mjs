@@ -38,6 +38,10 @@ process.env.SWR_STATION_TROOPS ??= '0';
 process.env.SWR_STRONG_LANDING ??= '0';
 process.env.SWR_CHASE ??= '0';
 process.env.SWR_KNOWN_EMPTY ??= '0';
+process.env.SWR_RECRUIT_RANK ??= '0';
+process.env.SWR_PROJECT_RANK ??= '0';
+process.env.SWR_LASER_PLAN ??= '0';
+process.env.SWR_DEATH_STAR_VALUE ??= '16.7';
 
 // These controls need the old search, whose rollouts replay the live dice.
 process.env.SWR_MCTS_HONEST ??= '0';

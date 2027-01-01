@@ -19,6 +19,9 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+// The armed cards (Secret Facility, Sweep the Area) only turn up if the AI recruits
+// with them; the old pick took whichever card came first.
+process.env.SWR_RECRUIT_RANK ??= '0';
 const { register } = await import('tsx/esm/api'); register();
 const { createGame } = await import('../src/engine/setup.ts');
 const { stepOnce, seedAI } = await import('../src/play/randomAI.ts');

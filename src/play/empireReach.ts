@@ -12,6 +12,7 @@
 
 import type { GameState, SystemId, UnitInstance } from '../engine/types';
 import type { MoveOrder } from '../engine/phases';
+import { LASER_COVER, laserHeld, laserReady, stationsAt } from './empireChoices';
 
 function envNum(name: string, d: number): number {
   try {
@@ -146,6 +147,8 @@ export interface Cover {
   need: Map<SystemId, number>;
   lift: Map<SystemId, number>;
   now: number;
+  /** SWR_LASER_PLAN: where the finished Death Stars are while Superlaser Online is held. */
+  laser: readonly SystemId[];
 }
 const twoJumpMemo = new WeakMap<object, Map<SystemId, SystemId[]>>();
 function twoJumps(G: GameState, sid: SystemId): SystemId[] {
@@ -164,21 +167,23 @@ function twoJumps(G: GameState, sid: SystemId): SystemId[] {
 const ARMY_COVER_NEED: number = envNum('SWR_ARMY_COVER_NEED', 1.5);
 const share = (near: number, need: number) => Math.min(1, near / (need * ARMY_COVER_NEED));
 
-function total(G: GameState, c: Cover, changed: ReadonlyMap<SystemId, number> | null, without: SystemId | null): number {
+function total(G: GameState, c: Cover, changed: ReadonlyMap<SystemId, number> | null, without: SystemId | null, laser = c.laser): number {
   let v = 0, mass = 0;
   for (const [sid, p] of c.odds) {
     if (sid === without) continue;
     let near = 0;
     for (const a of G.catalog.adjacency[sid] ?? []) near += changed?.get(a) ?? c.lift.get(a) ?? 0;
     if (ARMY_COVER_HOP2 > 0) for (const a of twoJumps(G, sid)) near += ARMY_COVER_HOP2 * (changed?.get(a) ?? c.lift.get(a) ?? 0);
-    v += p * share(near, c.need.get(sid) ?? 1); mass += p;
+    // One jump from a Death Star that can fire, any landing will do.
+    const fire = near > 0 && laser.some((d) => d === sid || (G.catalog.adjacency[sid] ?? []).includes(d)) ? LASER_COVER : 0;
+    v += p * Math.max(fire, share(near, c.need.get(sid) ?? 1)); mass += p;
   }
   return without && mass > 0 ? v / mass : v;
 }
 
 export function armyCover(G: GameState, live: readonly SystemId[], garrison: (sid: SystemId) => number): Cover | null {
   if (G.rebelBaseRevealed || live.length === 0 || live.length > ARMY_COVER_MAX || G.timeMarker < ARMY_COVER_FROM) return null;
-  const c: Cover = { odds: ARMY_COVER_ODDS ? baseOdds(G, live) : new Map(live.map((s) => [s, 1 / live.length])), need: new Map(live.map((s) => [s, Math.max(1, garrison(s))])), lift: new Map(), now: 0 };
+  const c: Cover = { odds: ARMY_COVER_ODDS ? baseOdds(G, live) : new Map(live.map((s) => [s, 1 / live.length])), need: new Map(live.map((s) => [s, Math.max(1, garrison(s))])), lift: new Map(), now: 0, laser: laserHeld(G) ? stationsAt(G) : [] };
   for (const sid of Object.keys(G.map.systems)) { const l = liftAt(G, sid, null, []); if (l > 0) c.lift.set(sid, l); }
   c.now = total(G, c, null, null);
   return c;
@@ -197,11 +202,15 @@ export function coverGain(G: GameState, c: Cover, target: SystemId, orders: read
     changed.set(o.fromSystemId, liftAt(G, o.fromSystemId, gone, []));
   }
   changed.set(target, liftAt(G, target, null, arriving));
+  const station = c.laser.length > 0 && arriving.some((u) => u.typeId === 'death-star');
+  const laser = !station ? c.laser
+    : [target, ...c.laser.filter((d) => !orders.some((o) => o.fromSystemId === d && (G.map.systems[d]?.units ?? []).some((u) => u.typeId === 'death-star' && o.unitInstanceIds.includes(u.instanceId))))];
   const p = c.odds.get(target);
   const landed = arriving.filter((u) => mobileGround(G, u)).reduce((n, u) => n + strength(G, u), 0);
-  if (p === undefined || landed === 0) return positioning * (total(G, c, changed, null) - c.now);
-  return p * ARMY_COVER_STRIKE * share(landed, c.need.get(target) ?? 1)
-    + positioning * ((1 - p) * total(G, c, changed, target) - c.now);
+  if (p === undefined || landed === 0) return positioning * (total(G, c, changed, null, laser) - c.now);
+  const fires = laser.includes(target) && laserReady(G);
+  return p * ARMY_COVER_STRIKE * (fires ? 1 : share(landed, c.need.get(target) ?? 1))
+    + positioning * ((1 - p) * total(G, c, changed, target, laser) - c.now);
 }
 
 /** What placing one new unit at `sid` does for the cover. */
