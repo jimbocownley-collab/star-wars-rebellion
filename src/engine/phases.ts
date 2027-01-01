@@ -3222,6 +3222,13 @@ export function resolveHomingBeaconPlace(G: GameState, leaderId: string, systemI
   log(G, { kind: 'homing-beacon-place', side: 'Empire', payload: {
     leaderId, systemId, regionRevealed: baseDef?.region,
   }});
+  // The Rebel had to answer with the base's region, so every system outside it
+  // is ruled out, as with Interrogation Droid and a Local Rumors "yes".
+  if (baseDef && !G.rebelBaseRevealed) {
+    const ruledOut = new Set(G.empireSearchedRuledOut ?? []);
+    for (const def of Object.values(G.catalog.systems)) if (def.region !== baseDef.region) ruledOut.add(def.id);
+    G.empireSearchedRuledOut = [...ruledOut];
+  }
   G.pendingChoice = undefined;
   resumeMissionAfterChoice(G);
   return { ok: true };

@@ -32,8 +32,9 @@ export { missionRevealIsPointless } from '../engine/missionTargets';
 import { planGain } from './objectivePlan';
 import { bestProject, playEmpireCard, scoutingTies } from './empireCards';
 import {
-  DEATH_STAR_VALUE, LASER_ODDS, LASER_PLAN, PROJECT_RANK, RECRUIT_RANK, bestProjectToKeep, bestRecruitCard, bestRecruitLeader,
-  laserReady, stationsAt,
+  CAPTURE_MISSIONS, DEATH_STAR_VALUE, LASER_ODDS, LASER_PLAN, PRISONERS, PRISONER_FIRST, PRISONER_MISSIONS, PROBE_AIM, PROJECT_RANK, RECRUIT_RANK,
+  SEARCH_CARDS, SIZED_ATTACK, STRONG_ODDS, bestProjectToKeep, bestRecruitCard, bestRecruitLeader, findingCardValue, holdsPrisoner,
+  holdsPrisonerCard, keepValue, laserReady, stationsAt,
 } from './empireChoices';
 import { ARMY_COVER, ARMY_COVER_DEPLOY, CHASE, CHASE_LEADERS, armyCover, baseHasMoved, baseOdds, coverDeployGain, coverGain, neverTheBase } from './empireReach';
 import { COST_OBJECTIVES, objectiveProgress, objectiveConditionMet, objectiveReputationGain } from '../engine/objectives';
@@ -1274,11 +1275,16 @@ function leaderSkillFit(G: GameState, leaderId: LeaderId, missionId: string): nu
   // Mission counts-all-skills special-case: same rule as the engine's attempt
   // resolution (#744 — Make an Example counts all icons too).
   const countsAll = card.rulesText.toLowerCase().includes('count all skill icons');
+  const own = leader.skills[card.skill as keyof typeof leader.skills] ?? 0;
   if (countsAll) {
     const sk = leader.skills;
-    return (sk.diplomacy ?? 0) + (sk.intel ?? 0) + (sk.specOps ?? 0) + (sk.logistics ?? 0);
+    const all = (sk.diplomacy ?? 0) + (sk.intel ?? 0) + (sk.specOps ?? 0) + (sk.logistics ?? 0);
+    // "Count all skill icons" is about the roll. Revealing the card still takes
+    // its own skill, so Boba Fett (no diplomacy) on Lure of the Dark Side was
+    // refused every time. The other icons only break ties.
+    return PRISONERS ? (own > 0 ? own + 0.01 * (all - own) : 0) : all;
   }
-  return leader.skills[card.skill as keyof typeof leader.skills] ?? 0;
+  return own;
 }
 
 /** Bonus for the leader matching the mission's preferred portrait (the
@@ -1400,6 +1406,24 @@ const SABOTAGE_CLEAR_MULT: number = (() => {
 /** A mission's situational adjustment: amplify or suppress based on board
  *  state. E.g. capture missions are worthless if Empire already holds a
  *  captured leader; probe missions are worthless once base is revealed. */
+/** Could the Empire land troops here this round? Cheap: a neighbour with troops,
+ *  a carrier and no leader holding them. */
+function canLandOn(G: GameState, sid: SystemId): boolean {
+  return (G.catalog.adjacency[sid] ?? []).some((n) => {
+    if ((G.empire.leadersOnBoard[n] ?? []).length > 0) return false;
+    let troops = false, lift = false;
+    for (const u of G.map.systems[n]?.units ?? []) {
+      const t = G.catalog.unitTypes[u.typeId];
+      if (u.side !== 'Empire' || !t || t.transport.immobile) continue;
+      if (t.theater === 'ground') troops ||= t.class !== 'structure'; else lift ||= (t.transport.capacity ?? 0) > 0;
+    }
+    return troops && lift;
+  });
+}
+/** Chance a probe here finds the base, halved where the army could look instead. */
+const probeWorth = (G: GameState, sid: SystemId): number =>
+  (baseOdds(G, empireLiveBaseCandidates(G)).get(sid) ?? 0) * (canLandOn(G, sid) ? 0.5 : 1);
+
 function missionSituationalAdjust(G: GameState, missionId: string, side: Side, atAssignment = false): number {
   let adj = 0;
   if (side === 'Empire' && huntStyleActive()
@@ -1424,6 +1448,15 @@ function missionSituationalAdjust(G: GameState, missionId: string, side: Side, a
     const choke = SABOTAGE_CLEAR_BUMP ? sabotageChokeWeight(G) : 0;
     const captureKinds = new Set(['capture-rebel-operative', 'collect-bounty', 'detained']);
     if (captureKinds.has(missionId) && empireHoldingCapture(G)) adj -= 10;
+    else if (PRISONERS && CAPTURE_MISSIONS.has(missionId)) adj += holdsPrisonerCard(G) ? 4 : -3;
+    if (PRISONERS) {
+      const v = findingCardValue(missionId, empireLiveBaseCandidates(G).length, G.rebelBaseRevealed);
+      if (v !== null) adj += v - missionBaseValue(missionId, side);
+    }
+    // SWR_SEARCH_CARDS: a probe is worth the chance of what the army cannot reach.
+    if (PROBE_AIM && missionId === 'long-range-probe' && !G.rebelBaseRevealed) {
+      adj += Math.min(8, 30 * Math.max(0, ...empireLiveBaseCandidates(G).map((sid) => probeWorth(G, sid))));
+    }
     const probeKinds = new Set(['gather-intel', 'research-and-development']);
     // R&D is suppressed here as a PROBE mission — but the card is a choice, and
     // its other half ("remove a sabotage marker from this system and draw 1
@@ -2451,6 +2484,7 @@ export function empireMissionTargetScore(G: GameState, missionId: string, target
   // (#825) — always Imperial, and its loyalty is locked (gainLoyalty refuses
   // it), so the success did literally nothing. Same -30 as an Imperial system.
   if (missionId === 'display-of-power' && (sysState?.loyalty === 'imperial' || sys.isCoruscant)) s -= 30;
+  if (PROBE_AIM && missionId === 'long-range-probe' && !G.rebelBaseRevealed) s += 40 * probeWorth(G, targetSysId);
   // Captures / probes don't care about target system per se.
   if (missionId === 'gather-intel') s += 3;
   // Research & Development can REMOVE a sabotage marker from its target system
@@ -3349,7 +3383,10 @@ function chaseDetachment(G: GameState, target: SystemId): { from: SystemId; grou
   const ss = G.map.systems[target];
   if (ss.units.some((u) => u.side === 'Rebel' && G.catalog.unitTypes[u.typeId]?.theater === 'space')) return null; // a fight on the way in
   const garrison = rebelGarrisonIfBase(G, target);
-  const need = garrison > 0 ? 1.5 * garrison + 1 : 1;
+  return oneNeighbour(G, target, garrison > 0 ? 1.5 * garrison + 1 : 1);
+}
+/** The neighbour that can land `need` strength by itself and has most to spare. */
+function oneNeighbour(G: GameState, target: SystemId, need: number): { from: SystemId; ground: number } | null {
   let best: { from: SystemId; ground: number; spare: number } | null = null;
   for (const from of G.catalog.adjacency[target] ?? []) {
     if ((G.empire.leadersOnBoard[from] ?? []).length > 0) continue;
@@ -3368,6 +3405,14 @@ function chaseDetachment(G: GameState, target: SystemId): { from: SystemId; grou
   }
   return best;
 }
+/** SWR_SIZED_ATTACK: a Rebel garrison with no ships over it, while the base is
+ *  hidden: the one neighbour that beats it two to one, and no more than that. */
+function sizedAttack(G: GameState, target: SystemId): { from: SystemId; ground: number } | null {
+  if (!SIZED_ATTACK || G.rebelBaseRevealed || searchInForceTarget(G, target)) return null;
+  const rebels = (G.map.systems[target]?.units ?? []).filter((u) => u.side === 'Rebel');
+  if (rebels.length === 0 || rebels.some((u) => G.catalog.unitTypes[u.typeId]?.theater === 'space')) return null;
+  return oneNeighbour(G, target, 2 * rebels.reduce((n, u) => n + unitStrength(G, u), 0) + 1);
+}
 /** SWR_STRONG_LANDING: on a suspect, send everything in reach when that beats
  *  the garrison the base would have there. The detachment rule sent two ground
  *  units to every suspect while more than five were left,
@@ -3377,6 +3422,7 @@ function strongLanding(G: GameState, target: SystemId): boolean {
   if (!STRONG_LANDING || G.rebelBaseRevealed || !isUnsearchedBaseCandidate(G, target)) return false;
   const garrison = rebelGarrisonIfBase(G, target);
   if (garrison < 4) return false; // a detachment is enough
+  if (STRONG_ODDS > 0 && (baseOdds(G, empireLiveBaseCandidates(G)).get(target) ?? 0) < STRONG_ODDS) return false;
   let s = 0;
   for (const from of G.catalog.adjacency[target] ?? []) {
     if ((G.empire.leadersOnBoard[from] ?? []).length > 0) continue;
@@ -3398,6 +3444,7 @@ export function detachmentApplies(G: GameState, targetSystemId: SystemId): boole
   if (!DETACHMENT || G.rebelBaseRevealed) return false;
   if (chaseDetachment(G, targetSystemId)) return true;
   if (strongLanding(G, targetSystemId)) return false;
+  if (sizedAttack(G, targetSystemId)) return true;
   if ((G.map.systems[targetSystemId]?.units ?? []).some((u) => u.side === 'Rebel')) return false;
   if (searchInForceTarget(G, targetSystemId)) return false;
   if (SEARCH_IN_FORCE) {
@@ -3797,7 +3844,10 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
     // leader — leaving that leader in the pool at least lets it activate.
     const reveal = bestRevealTarget(G, side, missionId, baseDist);
     const laser = side === 'Empire' && missionId === 'superlaser-online' ? laserTarget(G) : null;
-    const wouldStrand = laser ? false : ASSIGN_GATE_ENABLED
+    // SWR_PRISONERS: nobody is held yet, but a capture mission goes out this round.
+    const afterCapture = side === 'Empire' && PRISONERS && PRISONER_MISSIONS.has(missionId) && !holdsPrisoner(G)
+      && [...CAPTURE_MISSIONS].some((m) => usedMissions.has(m));
+    const wouldStrand = laser || afterCapture ? false : ASSIGN_GATE_ENABLED
       ? (!reveal || reveal.revealScore <= PASS_ACTION_SCORE)
       // Legacy behavior: only the "no legal target at all" half of the check,
       // ignoring both the pointless filter and the reveal's actual score.
@@ -3843,7 +3893,7 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
     // Base mission value + situational + leader bonuses minus the
     // opportunity cost of using N leaders (we'd rather a 1-leader plan
     // than a 2-leader one all else equal).
-    const baseValue = missionBaseValue(missionId, side) + sit;
+    const baseValue = (missionBaseValue(missionId, side) + sit) * (afterCapture ? 0.6 : 1);
     const leaderBonus = used.reduce((s, l) => s + leaderPortraitBonus(G, l, missionId) + leaderMissionBespoke(l, missionId), 0);
     // SWR_REBEL_PLAN: give leaders to the missions that advance an objective the
     // Rebel holds or can still draw.
@@ -4105,7 +4155,7 @@ export function plannedMoveOrders(
   // SWR_DETACHMENT: one source sends a detachment. Try the source with the
   // most ground first (a land grab needs a trooper), then the most fighters.
   const detach = side === 'Empire' && detachmentApplies(G, targetSystemId);
-  const chase = detach ? chaseDetachment(G, targetSystemId) : null;
+  const chase = detach ? chaseDetachment(G, targetSystemId) ?? sizedAttack(G, targetSystemId) : null;
   let detachSent = false;
   if (detach) {
     const count = (sid: string, pred: (t: NonNullable<GameState['catalog']['unitTypes'][string]>) => boolean) =>
@@ -4435,6 +4485,15 @@ export function empireWeakSearchTargets(G: GameState): Set<string> | null {
   return weakSearchTargets;
 }
 
+/** SWR_PRISONERS: the Rebel moves next and rescues, so use a prisoner first; and
+ *  take one early when a card is waiting for it. */
+function prisonerUrgency(G: GameState, side: Side, missionId: string): number {
+  if (side !== 'Empire' || !PRISONERS) return 0;
+  if (PRISONER_MISSIONS.has(missionId)) return PRISONER_FIRST;
+  return CAPTURE_MISSIONS.has(missionId) && !holdsPrisoner(G)
+    && (G.empire.leadersOnMissions ?? []).some((m) => PRISONER_MISSIONS.has(m.missionId)) ? PRISONER_FIRST / 2 : 0;
+}
+
 export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
   const f = side === 'Rebel' ? G.rebel : G.empire;
   const actions: CommandAction[] = [];
@@ -4504,7 +4563,7 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
         // (#761). Unopposed attempts and RESOLVE missions are untouched.
         score: oddsAdjustedRevealScore(
           G, side, am.missionId, reveal.targetSystemId,
-          am.leaderIds as LeaderId[], reveal.revealScore),
+          am.leaderIds as LeaderId[], reveal.revealScore) + prisonerUrgency(G, side, am.missionId),
       });
     }
   }
@@ -6077,8 +6136,9 @@ function stepOnceInner(G: GameState, side: Side): boolean {
   // HandLimitDiscard (refresh, bilateral): discard the lowest-value missions.
   if (G.pendingChoice && G.pendingChoice.kind === 'HandLimitDiscard' && G.pendingChoice.side === side) {
     const c = G.pendingChoice;
-    const ranked = [...c.discardable].sort((a, b) =>
-      missionBaseValue(a, side) - missionBaseValue(b, side));
+    const worth = (m: string) => (side === 'Empire' && SEARCH_CARDS
+      ? keepValue(G, m, missionBaseValue(m, side), c.discardable.filter((x) => x === m).length) : missionBaseValue(m, side));
+    const ranked = [...c.discardable].sort((a, b) => worth(a) - worth(b));
     return phases.resolveHandLimitDiscard(G, ranked.slice(0, c.count)).ok;
   }
   // DeployUnitPick is also a bilateral refresh-phase pause.

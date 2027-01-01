@@ -96,3 +96,58 @@ const laserHeldRaw = (G: GameState) => (G.empire.missionHand ?? []).includes(LAS
 
 /** SWR_DEATH_STAR_VALUE: priority of Construct Death Star against other missions. */
 export const DEATH_STAR_VALUE: number = envNum('SWR_DEATH_STAR_VALUE', 5);
+
+// ----- Prisoners (SWR_PRISONERS) -----
+
+/** Capture with a purpose: worth more with a card that needs a prisoner in hand,
+ *  both get leaders in the same round, and the card is played before the Rebel
+ *  can rescue. The AI held such a card at 94% of its captures and used 34% of its
+ *  prisoners; recorded people used 60%. */
+export const PRISONERS: boolean = envNum('SWR_PRISONERS', 1) === 1;
+/** Added to a prisoner card's Command score while someone is held. */
+export const PRISONER_FIRST: number = envNum('SWR_PRISONER_FIRST', 70);
+export const CAPTURE_MISSIONS: ReadonlySet<string> = new Set(['capture-rebel-operative', 'collect-bounty']);
+export const PRISONER_MISSIONS: ReadonlySet<string> = new Set(['interrogation-droid', 'homing-beacon',
+  'lure-of-the-dark-side', 'carbon-freezing', 'retrieve-the-plans', 'interrogation', 'make-an-example',
+  'were-the-bait', 'exploit-weakness', 'break-their-will']);
+
+export const holdsPrisoner = (G: GameState): boolean => (G.empire.capturedLeaders ?? []).some((c) => c.ring === 'captured');
+/** A prisoner card in hand or already on a leader. */
+export const holdsPrisonerCard = (G: GameState): boolean => (G.empire.missionHand ?? []).some((m) => PRISONER_MISSIONS.has(m))
+  || (G.empire.leadersOnMissions ?? []).some((m) => PRISONER_MISSIONS.has(m.missionId));
+
+/** Worth of the two prisoner cards that find the base, with `left` suspects:
+ *  Interrogation Droid cuts them to three, Homing Beacon to one region. The
+ *  fitted table had no entry for the Droid, so it sat at the default 5. */
+export function findingCardValue(missionId: string, left: number, revealed: boolean): number | null {
+  if (missionId === 'interrogation-droid') return revealed || left <= 3 ? 1 : 15;
+  if (missionId === 'homing-beacon') return revealed || left <= 4 ? 1 : 12;
+  return null;
+}
+
+// ----- Search cards (SWR_SEARCH_CARDS) -----
+
+/** Keep the cards that find the base at the hand limit while it is hidden, and
+ *  aim Long-Range Probe at the likeliest suspect the army cannot land on. */
+export const SEARCH_CARDS: boolean = envNum('SWR_SEARCH_CARDS', 1) >= 1;
+/** SWR_SEARCH_CARDS=2 keeps the cards but leaves Long-Range Probe as it was. */
+export const PROBE_AIM: boolean = envNum('SWR_SEARCH_CARDS', 1) === 1;
+const KEEP_WHILE_HUNTING: Record<string, number> = {
+  'interrogation-droid': 15, 'homing-beacon': 12, 'long-range-probe': 11, 'break-their-will': 9,
+  'intercept-transmissions': 8, 'probe-droid-initiative': 8,
+};
+/** Worth of keeping each card at the hand limit; a second copy is worth less. */
+export function keepValue(G: GameState, missionId: string, base: number, copies: number): number {
+  const hunting = KEEP_WHILE_HUNTING[missionId];
+  const v = hunting === undefined ? base : G.rebelBaseRevealed ? 1 : Math.max(base, hunting);
+  return v - 3 * (copies - 1);
+}
+
+// ----- Size of a move (SWR_SIZED_MOVES) -----
+
+/** Full strength only on a suspect at least this likely to be the base; 0 = on
+ *  any suspect, as first built. With 24 left it stacked 16-25 units in rounds
+ *  1-3, where recorded people move 6. */
+export const STRONG_ODDS: number = envNum('SWR_STRONG_ODDS', 0.08);
+/** Send one neighbour's worth against a small Rebel garrison, not everything. */
+export const SIZED_ATTACK: boolean = envNum('SWR_SIZED_ATTACK', 1) === 1;
