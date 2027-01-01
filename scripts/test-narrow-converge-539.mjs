@@ -48,7 +48,7 @@ function measure() {
 if (process.argv[2] === '--measure') { console.log(`RESULT ${JSON.stringify(measure())}`); process.exit(0); }
 const arm = (v) => {
   const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--measure'], { encoding: 'utf8',
-    env: { ...process.env, SWR_NARROW_CONVERGE: v, SWR_EMPIRE_PLANNER: '1', SWR_HUNT_OCCUPY: '1', SWR_MCTS_BELIEF: '1' } });
+    env: { ...process.env, SWR_NARROW_CONVERGE: v, SWR_EMPIRE_PLANNER: '1', SWR_HUNT_OCCUPY: '1', SWR_MCTS_BELIEF: '1', SWR_ARMY_COVER: '0', SWR_STATION_TROOPS: '0' } }); // this lever alone
   const m = r.stdout.match(/RESULT (.*)/);
   if (!m) throw new Error(r.stdout + r.stderr.slice(-400));
   return JSON.parse(m[1]);

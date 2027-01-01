@@ -14,6 +14,7 @@ import {
   bestCommandAction, bestRevealTarget, empireLiveBaseCandidates, empireReserveLeaders, plannedMoveOrders,
   rebelGarrisonIfBase, unitStrength,
 } from './randomAI';
+import { BASE_ODDS, baseOdds } from './empireReach';
 
 function env(name: string): string | undefined {
   try {
@@ -70,7 +71,13 @@ function localRumors(G: GameState, legal: SystemId[]): SystemId | null {
   // Interrogation Droid narrows it to three and wants the same leader.
   if ((G.empire.capturedLeaders ?? []).length > 0 && G.empire.missionHand.includes('interrogation-droid') && n > 3) return null;
   const region = (sid: SystemId) => G.catalog.systems[sid]?.region;
-  const removed = (sid: SystemId) => { const c = live.filter((x) => region(x) === region(sid)).length; return (2 * c * (n - c)) / n; };
+  const odds = BASE_ODDS ? baseOdds(G, live) : null;
+  const removed = (sid: SystemId) => {
+    const inside = live.filter((x) => region(x) === region(sid));
+    // Worlds ruled out on average: a yes clears the rest, a no clears these.
+    const yes = odds ? inside.reduce((a, x) => a + (odds.get(x) ?? 0), 0) : inside.length / n;
+    return yes * (n - inside.length) + (1 - yes) * inside.length;
+  };
   const pick = best(legal, (sid) => removed(sid) * 100 - pinned(G, sid));
   if (!pick) return null;
   const share = removed(pick.x) / n;

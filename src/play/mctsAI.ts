@@ -39,6 +39,7 @@ import { bestCommandAction, tryCommandAction, stepOnce, assignmentCandidates, ty
 import { rankCandidates, rankerPriors, RANKER_PRIOR_W, RANKER_TOPK, getRankerFinal } from './candidateRanker';
 import { evaluate, leafEvaluate } from './boardEval';
 import { rebelPlanValue } from './objectivePlan';
+import { BASE_ODDS, baseWeights } from './empireReach';
 
 // ---------------------------------------------------------------------------
 // Enablement flag. SHIPPED DEFAULT-ON in the browser (John's call after the
@@ -405,6 +406,7 @@ function baseHasRelocated(G: GameState): boolean {
 export function beliefWeights(G: GameState, candidates: SystemId[]): Map<SystemId, number> {
   const out = new Map<SystemId, number>();
   if (!BELIEF_ENABLED) { for (const sid of candidates) out.set(sid, 1); return out; }
+  if (BASE_ODDS) return baseWeights(G, candidates);
   // BFS distances from every system with Empire ground.
   const dist: Record<string, number> = {};
   let frontier: string[] = [];

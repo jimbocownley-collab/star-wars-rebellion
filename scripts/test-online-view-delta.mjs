@@ -60,6 +60,7 @@ for (let i = 0; i < 3000 && !G.isGameOver && G.timeMarker < 5; i++) {
 // still rebuild correctly when a reveal un-hides an entry in the middle.
 // It replaces one entry in place, in every sampled position that has it, so
 // the history stays consistent.
+G.rebelBaseRevealed = false; // the game may end with the base found; this position needs it hidden
 states.push(structuredClone(G));
 {
   const m = Math.floor(G.turnLog.length / 2);

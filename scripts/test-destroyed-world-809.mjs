@@ -84,18 +84,22 @@ console.log('[ a destroyed world is not a target ]');
   // demotes Mygeeto (the Empire searched it before destroying it).
   // SWR_GRAB_YIELD=0: the 53 is the reported scorer's number; the #868
   // land-grab yield adds the world's build value on top.
-  const before = pick({ SWR_DESTROYED_GUARD: '0', SWR_SEARCH_MEMORY: '0', SWR_GRAB_YIELD: '0' });
+  const before = pick({ SWR_DESTROYED_GUARD: '0', SWR_SEARCH_MEMORY: '0', SWR_GRAB_YIELD: '0', SWR_ARMY_COVER: '0', SWR_STATION_TROOPS: '0' });
   check('control: without the guard the destroyed Mygeeto leads at 53 (the reported move)', before === 'mygeeto:53', before);
   const now = pick({ SWR_SEARCH_MEMORY: '0' });
   check('with the guard the AI no longer leads with Mygeeto', !now.startsWith('mygeeto:'), now);
   // The guard alone leaves Kashyyyk on top: a world the Empire already searched
   // that the forgetful hunt still counted as a suspect. With the searched-worlds
   // memory (SWR_SEARCH_MEMORY, ON) the Empire goes for Yavin — the real base.
-  const shipped = pick({});
-  check('as shipped, the Empire lands on Yavin, the real base, next to its Death Star stack', shipped.startsWith('yavin:'), shipped);
+  const shipped = pick({ SWR_ARMY_COVER: '0' });
+  check('with that memory the Empire lands on Yavin, the real base, next to its Death Star stack', shipped.startsWith('yavin:'), shipped);
+  // SWR_ARMY_COVER guesses from where people hide: Dantooine, also beside the
+  // stack and also unsearched, is as good a landing. It cannot know it is Yavin.
+  const covered = pick({});
+  check('as shipped, it lands on one of the unsearched worlds beside that stack', /^(yavin|dantooine):/.test(covered), covered);
   const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--search'], { env: { ...process.env, ...SHIPPED }, encoding: 'utf8' });
   const chose = (r.stdout.match(/SEARCH (\S+)/) ?? [])[1] ?? `error: ${r.stderr.slice(-300)}`;
-  check('the full search (browser settings) lands on Yavin too', chose === 'activate:yavin', chose);
+  check('the full search (browser settings) lands on one of them too', /^activate:(yavin|dantooine)$/.test(chose), chose);
 }
 
 console.log('[ tripwires ]');

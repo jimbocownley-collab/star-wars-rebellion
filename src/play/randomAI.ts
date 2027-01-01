@@ -31,6 +31,7 @@ import { missionTargets, missionRevealIsPointless, baseCouldBeAt } from '../engi
 export { missionRevealIsPointless } from '../engine/missionTargets';
 import { planGain } from './objectivePlan';
 import { bestProject, playEmpireCard, scoutingTies } from './empireCards';
+import { ARMY_COVER, ARMY_COVER_DEPLOY, armyCover, coverDeployGain, coverGain } from './empireReach';
 import { COST_OBJECTIVES, objectiveProgress, objectiveConditionMet, objectiveReputationGain } from '../engine/objectives';
 // Empire strike-fleet plan layer (#539) — a stateful delivery executor recomputed
 // pure from public state each turn. Env-gated (SWR_EMPIRE_PLANNER=1); off by
@@ -3324,6 +3325,9 @@ const envNum = (k: string, d: number): number => {
   } catch { /* browser */ }
   return d;
 };
+/** SWR_STATION_TROOPS: a Death Star sent because nothing else can move takes
+ *  passengers. =0 is the old empty flight. */
+const STATION_TROOPS = envNum('SWR_STATION_TROOPS', 1) === 1;
 const DETACH_GROUND = envNum('SWR_DETACH_GROUND', 2);
 const DETACH_FIGHTERS = envNum('SWR_DETACH_FIGHTERS', 2);
 /** Does SWR_DETACHMENT size an Empire move to `targetSystemId`? */
@@ -4252,6 +4256,14 @@ export function plannedMoveOrders(
     // reintroduce it.
     if (pickIds.length === 0 && heldStations.length > 0) {
       pickIds.push(...heldStations.map((u) => u.instanceId));
+      // …with the troops it can carry. It used to fly alone, so a landing on a
+      // possible base arrived with nobody to search it or take it.
+      if (STATION_TROOPS) {
+        const room = heldStations.reduce((n, u) => n + (G.catalog.unitTypes[u.typeId]?.transport.capacity ?? 0), 0);
+        const aboard = groundCandidates.slice(0, detach ? Math.min(DETACH_GROUND, room) : room);
+        pickIds.push(...aboard.map((u) => u.instanceId),
+          ...fighters.slice(0, Math.max(0, Math.min(detach ? DETACH_FIGHTERS : Infinity, room - aboard.length))).map((u) => u.instanceId));
+      }
     }
     if (pickIds.length > 0) {
       orders.push({ fromSystemId: fromId, unitInstanceIds: pickIds });
@@ -4511,6 +4523,9 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
     }
   }
   const suspectDist = suspectFocus ? bfsDistances(G, suspectFocus, 4) : null;
+  // SWR_ARMY_COVER: one reading of the army's reach per decision.
+  const cover = side === 'Empire' && ARMY_COVER > 0 && !G.rebelBaseRevealed
+    ? armyCover(G, empireLiveBaseCandidates(G), (sid) => rebelGarrisonIfBase(G, sid)) : null;
   // Empire strike-fleet plan (#539): a stable, dominant aim point the per-system
   // scoring defers to so consecutive activations compose into one multi-turn
   // maneuver (co-locate carrier↔ground, march inward, dash). Pure + recomputed
@@ -4732,6 +4747,9 @@ export function bestCommandAction(G: GameState, side: Side): CommandAction[] {
         }
         if (groundIn > 0) ts += 6 + Math.min(groundIn, 4) * 2;
       }
+      // With a Rebel force at the capital's door that outnumbers its garrison,
+      // getting into position waits; a landing that could win does not.
+      if (cover) ts += ARMY_COVER * coverGain(G, cover, sysId, plannedHere, DEFEND_CORUSCANT && corThreat > corGarrison ? 0.25 : 1);
       // URGENCY: Empire's path to victory requires finding and invading
       // the base before reputation-time runs out. Tournament data showed
       // the AI picking endless mission reveals (score ~20+) over
@@ -6013,7 +6031,10 @@ function stepOnceInner(G: GameState, side: Side): boolean {
     // ground (ATAT) and capital ships (SD/SSD) toward base-adjacent systems
     // with transport, per the Empire's massing doctrine. Env-gated; 0 when off.
     const narrowAim = side === 'Empire' && !G.rebelBaseRevealed ? empireStrikePlan(G)?.targetSystemId ?? null : null;
+    const deployCover = side === 'Empire' && ARMY_COVER_DEPLOY > 0 && !G.rebelBaseRevealed
+      ? armyCover(G, empireLiveBaseCandidates(G), (sid) => rebelGarrisonIfBase(G, sid)) : null;
     const bestDeploy = argmaxTie(G, c.candidates, (sysId) => sysId, (sysId) => scoreSystem(sysId)
+      + (deployCover ? ARMY_COVER_DEPLOY * coverDeployGain(G, deployCover, sysId, c.typeId) : 0)
       + (side === 'Empire' ? deployProximityScore(G, sysId, c.typeId, narrowAim) + coruscantGuardDeployTerm(G, sysId, c.typeId) : 0));
     return phases.resolveDeployUnitPick(G, bestDeploy?.item ?? c.candidates[0]).ok;
   }

@@ -485,3 +485,56 @@ Local Rumors answered "yes" now also adds every other region to
 `empireSearchedRuledOut`, as Interrogation Droid does.
 In a search's imagined games only the searching Empire plays cards, so the Rebel
 search does not use the real cards in its opponent's hand.
+
+### Army cover: position for several possible bases at once (`SWR_ARMY_COVER`, 2027-01-01)
+
+`scripts/measure-base-coverage.mjs`, start of round, base hidden, 3-4 possible
+bases left: people playing the Empire (456 games) could reach 73% of them and beat
+the garrison at 42%; the AI (200 boards played on) 46% and 24%, with the larger army.
+
+| Lever | Default | Effect |
+|---|---|---|
+| `SWR_ARMY_COVER` | 100 (`0` = old) | Adds to an activation the change in "share of likely bases the Empire could land on next round in enough strength" (`src/play/empireReach.ts`). A landing on a suspect counts its chance of being the base times the share of the garrison's strength that lands. |
+| `SWR_ARMY_COVER_STRIKE` | 3 | Worth of landing on the base in full strength against being ready to. |
+| `SWR_ARMY_COVER_DEPLOY` | 300 | The same measure for where new units go. |
+| `SWR_ARMY_COVER_HOP2` | 0.2 | Credit for troops two jumps away. |
+| `SWR_ARMY_COVER_FROM` / `_MAX` | 3 / 33 | From this round, with at most this many possible bases. |
+| `SWR_ARMY_COVER_ODDS` | 1 | Weight by the fitted odds below; `0` = all equal. |
+| `SWR_BASE_ODDS` | **off** | The same odds in the search's belief and for Local Rumors. |
+| `SWR_STATION_TROOPS` | on | A Death Star sent because nothing else can move takes passengers. It used to fly alone, so landings arrived with no troops. |
+
+**Odds.** Conditional logit on where people hid bases, fitted on the even boards
+only: distance from Imperial units +0.87 a hop (to 4), Imperial neighbours -0.47
+each, adjacency count -0.52, Rebel units there +0.33 each (to 4), resource icons
+-0.25, Rebel loyalty +0.12; halved after a base move (87 moves). Real base in the
+top quarter of suspects at round 4 on the other half: 78%, old belief 63%.
+
+**Rules both sides**, from round 3 of human-Rebel games, 600 replays a row:
+
+| Arm | Half | Captured | Found |
+|---|---|---|---|
+| off | tuning | 158 | 298 |
+| cover 20 / 50 / 100 / 200 (strike 1.5) | tuning | 205 / 217 / 254 / 265 | 336 / 388 / 418 / 436 |
+| cover 100, strike 3 | tuning | 283 | 448 |
+| ... flat odds | tuning | 258 | 442 |
+| ... no deploy term / deploy 300 | tuning | 267 / 298 | 435 / 463 |
+| ... deploy 300, two jumps 0.2 | tuning | 310 | 497 |
+| cover 100, strike 3, deploy 300 | held back | 139 -> 247 | 264 -> 444 |
+| as shipped, new seeds | held back | 157 -> 284 (+180/-53) | 279 -> 466 |
+
+400 full games from setup, two-jump credit not yet in: base 115 -> 224,
+expansion 153 -> 262. In wins by people, the AI's top activation from round 5 on is
+one they made that round 50% of the time, was 40%.
+
+**Search both sides** (24 rollouts, horizon 2), 146 paired boards over four seeds,
+versions of the lever as it was tuned: found 62 -> 89 (40 gained, 13 lost),
+**captured 37 -> 40 (23 / 20), no clear change**. The better Rebel gets away: after
+a found base moved, the Empire won 3 of 11 to 0 of 6 a run. By strength landed
+against the garrison (220 finds, rules both sides), that base fell 9% of the time
+under half, 26% from half to equal, 77% at equal or more.
+
+**Tried and dropped:** an odds bonus for landings in the scorer (283 -> 272 on top
+of cover); marking down weak landings (297 -> 269, and 10 -> 8 of 42 under the
+search); not offering the search a weak landing on a likely base (8 -> 7 of 39).
+`SWR_BASE_ODDS=1` under the search, 50 boards: captured 16 -> 19, found 30 -> 29,
+so it stays off.
