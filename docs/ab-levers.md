@@ -631,3 +631,16 @@ Screen, 12,000 fresh rules games with every mix switched on and off: prisoners
 +4.7 (SE 1.0) at 70 and +1.7 at 25; search cards -0.8 (0.8); sizes -0.3 (0.8). From
 round 2 of games people played as the Rebel (401 boards, 4 seeds), no piece moved
 captures beyond noise.
+
+| All of it together, against step 4 (c8f9ffa), unused seeds | Captured |
+|---|---|
+| 2,000 base games, rules, this branch's Rebel | 1247 -> 1321 (+418/-344) |
+| 2,000 base games, rules, the original Rebel (2ea1601) | 1431 -> 1470 (+365/-326, not significant) |
+| 2,000 expansion games, this branch's Rebel | 1397 -> 1418 (+347/-326, not significant) |
+| 2,000 expansion games, the original Rebel | 1471 -> 1529 (+323/-265) |
+| 80 base games, search both sides, the original Rebel | 40 -> 42 (+16/-14, not significant) |
+
+Those rules games predate one late fix (a capture already sent out keeps its full
+score without a prisoner card). Rerun after it, 1,400 each against this branch's
+Rebel: base 870 -> 933 (+299/-236), expansion 986 -> 996 (+236/-226). The search
+games include it. A continuation takes about 3% longer.
