@@ -100,7 +100,7 @@ console.log('[ the MCTS root is wired ]');
 {
   const src = readFileSync(join(ROOT, 'src/play/mctsAI.ts'), 'utf8');
   check('rankCandidates wraps bestCommandAction before the topK cut', /rankCandidates\(G, side, (?:deferIdleLastLeader\(G, side, )?bestCommandAction\(G, side\)\)?\)\.slice\(0, conf\.topK\)/.test(src));
-  check('the prior steers PULLS: a PUCT term in the selection rule', /RANKER_PRIOR_W \* priors\[arms\.indexOf\(x\)\] \* Math\.sqrt\(pulls \+ 1\) \/ \(1 \+ x\.n\)/.test(src));
+  check('the prior steers PULLS: a PUCT term in the selection rule', /RANKER_PRIOR_W \* this\.priors\[i\] \* Math\.sqrt\(tried \+ 1\) \/ \(1 \+ n\)/.test(src));
   check('and can cut the root to the ranker\'s top-N arms', /RANKER_TOPK > 0 && candidates\.length > RANKER_TOPK/.test(src));
   check('the trace records whether the search followed the prior', /rankerTop:/.test(src));
   check('the prior can enter the FINAL pick (λ blend or most-visited), read at runtime', /getRankerFinal\(\)/.test(src) && /finalMode === 'visits'/.test(src) && /lam \* priorOf\(y\)/.test(src));

@@ -431,7 +431,7 @@ The Rebel's search (one world) also replayed the same rollout on every pull.
 | Lever | Default | Result |
 |---|---|---|
 | `SWR_MCTS_HONEST` | on (`=0` old) | Fresh dice, mission-deck and same-stage objective order per rollout index. |
-| `BROWSER_SEARCH` | 240 rollouts / 15 s | Worker only; node keeps 64. |
+| `BROWSER_SEARCH` | 240 rollouts / 10 s / settle 0.012 (was 240 / 15 s) | Browser only; node keeps 64 and no early stop. See "Less waiting" below. |
 | `SWR_ASSIGN_SEARCH` | off | Search over the Rebel's assignment line-ups. 28 paired boards: reputation -0.07 (SE 0.36), captures 9 vs 7. |
 
 `scripts/search-regret.mjs` scores every option at archived round 2-6 positions
@@ -644,3 +644,42 @@ Those rules games predate one late fix (a capture already sent out keeps its ful
 score without a prisoner card). Rerun after it, 1,400 each against this branch's
 Rebel: base 870 -> 933 (+299/-236), expansion 986 -> 996 (+236/-226). The search
 games include it. A continuation takes about 3% longer.
+
+## Less waiting (step 6a, 2 Jan 2027)
+
+The browser shares one search between up to four web workers (`searchPool.ts`) and
+stops once the pick is settled (`MctsConfig.settle`, `searchSettled`): when the win
+chance expected to be lost by stopping now is under `settle` against every rival.
+Every option gets at least 6 rollouts, and "pass" never settles early. A worker
+that fails is dropped and its jobs are replayed on the others.
+
+**Same search.** With one core and no early stop it matches the previous code on
+60 of 60 positions, rollout for rollout.
+
+**Cost of stopping early.** 30 Empire and 34 Rebel positions from archived games,
+each option played out hundreds of times, then stopping rules replayed on those
+rollouts. "Given away" is win chance, in points, against the 240-rollout search.
+
+| | Empire rollouts | Empire given away | Rebel rollouts | Rebel given away |
+|---|---|---|---|---|
+| 240, one core | 240 | 0 | 240 | 0 |
+| 240, four cores | 240 | +0.03 (se 0.03) | 240 | +0.08 (se 0.04) |
+| settle 0.008 | 132 | +0.05 (se 0.05) | 218 | +0.05 (se 0.05) |
+| **settle 0.012** | 105 | +0.08 (se 0.06) | 206 | +0.03 (se 0.08) |
+| settle 0.016 | 89 | +0.09 (se 0.09) | 190 | +0.05 (se 0.09) |
+| settle 0.024 | 72 | +0.16 (se 0.12) | 163 | +0.03 (se 0.10) |
+| 130 rollouts flat | 130 | +0.11 (se 0.08) | 130 | +0.56 (se 0.20) |
+
+The rule, written first, was: no more than 0.2 points worse. 0.012 is the largest
+value that stays within it after two standard errors.
+
+**Seconds per move**, Chromium on a two-core test machine, 14 positions a side:
+
+| | Before | 1 worker | 2 workers |
+|---|---|---|---|
+| Empire | 14.6 | 6.7 | 6.1 |
+| Rebel | 14.6 | 10.0 | 9.7 |
+
+Four real cores have not been measured. On a slow one-core machine the Rebel now
+gets about 105 rollouts a move, down from about 150, so its picks there are
+probably a little worse.

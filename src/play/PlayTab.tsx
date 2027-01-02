@@ -20,7 +20,8 @@ import { deployUndoDepth as engineDeployUndoDepth } from '../engine/phases';
 import { PLANNER_ENABLED, HUNT_OCCUPY_ENABLED } from './empirePlanner';
 import { SABOTAGE_CLEAR_BUMP, MISSION_ODDS_GATE, BUILD_YIELD_TARGETING } from './randomAI';
 import { evalCommandStepDeep } from './boardEval';
-import { mctsCommandStep, commitMctsCommand, commitAssignment, ASSIGN_SEARCH, SEARCH_WATCHDOG_MS, MCTS_ENABLED, MCTS_REBEL_ENABLED, POSTREVEAL_HEURISTIC, type MctsSearchResult } from './mctsAI';
+import { SearchPool, helperCount } from './searchPool';
+import { mctsCommandStep, commitMctsCommand, commitAssignment, prepareSearch, BROWSER_SEARCH, ASSIGN_SEARCH, SEARCH_WATCHDOG_MS, MCTS_ENABLED, MCTS_REBEL_ENABLED, POSTREVEAL_HEURISTIC, type MctsSearchResult } from './mctsAI';
 import { recordPlay, recordFinish } from 'digital-boardgame-framework';
 import { TERRITORIES, territoryFill } from '../data/territories';
 import {
@@ -1380,7 +1381,10 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
   // call commits it on the real state via commitMctsCommand. Falls back to the
   // SYNCHRONOUS search when Workers are unavailable, the state isn't cleanly
   // encodable, the worker errors, or a search exceeds the watchdog.
-  const mctsWorkerRef = useRef<Worker | null>(null);
+  // Since 2027-01-02 a Command search is shared between several workers, one
+  // imagined game at a time (searchPool.ts): this thread hands the games out,
+  // collects the scores and stops when the pick is settled.
+  const mctsPoolRef = useRef<SearchPool | null>(null);
   const mctsPendingRef = useRef<{ key: string; done: boolean; result: MctsSearchResult | AssignmentPlan | null; t0: number } | null>(null);
   // Monotonic request id. A reply whose id isn't the CURRENT request is a
   // late/orphaned answer to a decision we already abandoned — dropping it
@@ -1406,44 +1410,34 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
     // lazily spins a clean worker.
     const killWorker = () => {
       mctsReqIdRef.current++; // any in-flight reply is now stale
-      try { mctsWorkerRef.current?.terminate(); } catch { /* ignore */ }
-      mctsWorkerRef.current = null;
+      mctsPoolRef.current?.dispose();
+      mctsPoolRef.current = null;
     };
     mctsKillRef.current = killWorker;
-    const getWorker = (): Worker | null => {
+    const getPool = (): SearchPool | null => {
       if (!canWorker) return null;
-      if (!mctsWorkerRef.current) {
-        try {
-          // Keep this the LITERAL form — Vite's worker bundling only recognises
-          // `new Worker(new URL('./x', import.meta.url))`; building the URL in a
-          // variable shipped a bundle with no worker chunk. Main-thread flags
-          // the worker cannot read itself travel in the search message instead.
-          const w = new Worker(new URL('./mctsWorker.ts', import.meta.url), { type: 'module' });
-          w.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; result?: MctsSearchResult | AssignmentPlan | null; error?: string }>) => {
-            if (ev.data.id !== mctsReqIdRef.current) {
-              console.log('[mcts-bridge] dropping stale worker reply', ev.data.id);
-              return;
-            }
-            console.log('[mcts-bridge] worker reply', ev.data.ok, ev.data.error ?? '');
-            const p = mctsPendingRef.current;
-            if (!p || p.done) return;
-            p.done = true;
-            p.result = ev.data.ok ? (ev.data.result ?? null) : null;
-            aiWaitingRef.current = false;
-            refresh(); // re-enter runAILoop; the override commits the result
-          };
-          w.onerror = (e) => {
-            console.warn('[mcts-bridge] worker error', e.message ?? e);
-            const p = mctsPendingRef.current;
-            if (p && !p.done) { p.done = true; p.result = null; }
-            aiWaitingRef.current = false;
-            killWorker(); // an errored worker stays broken — recycle it
-            refresh();
-          };
-          mctsWorkerRef.current = w;
-        } catch { return null; }
+      // Keep this the LITERAL form — Vite's worker bundling only recognises
+      // `new Worker(new URL('./x', import.meta.url))`; building the URL in a
+      // variable shipped a bundle with no worker chunk. Main-thread flags the
+      // worker cannot read itself travel in the search message instead.
+      mctsPoolRef.current ??= new SearchPool(() => new Worker(new URL('./mctsWorker.ts', import.meta.url), { type: 'module' }), helperCount());
+      return mctsPoolRef.current.usable ? mctsPoolRef.current : null;
+    };
+    // The answer to request `id`. A late answer to an abandoned decision is
+    // dropped; every helper lost counts as no answer, and the rules play on.
+    const settle = (id: number) => (result: MctsSearchResult | AssignmentPlan | null, error?: string) => {
+      if (id !== mctsReqIdRef.current) {
+        console.log('[mcts-bridge] dropping stale worker reply', id);
+        return;
       }
-      return mctsWorkerRef.current;
+      console.log('[mcts-bridge] worker reply', !error, error ?? '');
+      const p = mctsPendingRef.current;
+      if (!p || p.done) return;
+      p.done = true;
+      p.result = result;
+      aiWaitingRef.current = false;
+      if (error) killWorker(); // a broken pool stays broken — recycle it
+      refresh(); // re-enter runAILoop; the override commits the result
     };
     // One bridge, both sides. Single-player has exactly one AI side, and the
     // AI loop is sequential, so one pending slot is enough — the decision key
@@ -1474,14 +1468,17 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
       aiWaitingSinceRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now());
         return true;
       }
-      const w = getWorker();
-      if (!w || !canEncode(g)) {
-        console.log('[mcts-bridge] sync path', key, { worker: !!w, encodable: canEncode(g) });
+      const pool = getPool();
+      if (!pool || !canEncode(g)) {
+        console.log('[mcts-bridge] sync path', key, { worker: !!pool, encodable: canEncode(g) });
         return mctsCommandStep(g, s); // sync path
       }
-      console.log('[mcts-bridge] search start', key);
+      const search = prepareSearch(g, s, BROWSER_SEARCH);
+      if (!search) return false; // not a spot to search — the rules play it
+      if (search.setup.candidates.length === 1) return commitMctsCommand(g, s, search.pick()!);
+      console.log('[mcts-bridge] search start', key, 'helpers', pool.size);
       mctsPendingRef.current = { key, done: false, result: null, t0: Date.now() };
-      w.postMessage({ id: ++mctsReqIdRef.current, codec: encode(g), side: s, flags: { ranker: RANKER_ENABLED, rankerFinal: RANKER_FINAL, postReveal: POSTREVEAL_HEURISTIC } });
+      pool.search(search, { codec: encode(g), side: s, flags: { ranker: RANKER_ENABLED, rankerFinal: RANKER_FINAL, postReveal: POSTREVEAL_HEURISTIC } }, settle(++mctsReqIdRef.current));
       aiWaitingRef.current = true;
       aiWaitingSinceRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now());
       return true; // "thinking" — loop pauses until the worker replies
@@ -1511,10 +1508,10 @@ export default function PlayTab({ online }: { online?: PlayTabOnlineMode } = {})
         return true;
       }
       if (g.pendingChoice) return false;
-      const w = getWorker();
-      if (!w || !canEncode(g)) { assignTried = key; return false; }
+      const pool = getPool();
+      if (!pool || !canEncode(g)) { assignTried = key; return false; }
       mctsPendingRef.current = { key, done: false, result: null, t0: Date.now() };
-      w.postMessage({ id: ++mctsReqIdRef.current, codec: encode(g), side: s, assign: true });
+      pool.assignment({ codec: encode(g), side: s }, settle(++mctsReqIdRef.current));
       aiWaitingRef.current = true;
       aiWaitingSinceRef.current = (typeof performance !== 'undefined' ? performance.now() : Date.now());
       return true;

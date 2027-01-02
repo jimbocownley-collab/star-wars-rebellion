@@ -41,6 +41,8 @@ import { evaluate, leafEvaluate } from './boardEval';
 import { rebelPlanValue } from './objectivePlan';
 import { BASE_ODDS, baseWeights, neverTheBase } from './empireReach';
 
+type CommandAction = ReturnType<typeof bestCommandAction>[number];
+
 // ---------------------------------------------------------------------------
 // Enablement flag. SHIPPED DEFAULT-ON in the browser (John's call after the
 // 2026-07-13 live playtest: "certainly not worse than the old AI — ship it and
@@ -116,12 +118,13 @@ const REBEL_PLAN_LEAF: number = (() => {
 
 /** SWR_ASSIGN_SEARCH: search the Rebel's line-up at the start of the round. */
 export const ASSIGN_SEARCH: boolean = envInt('SWR_ASSIGN_SEARCH', 0) === 1;
-/** The browser's search: as many rollouts as fit in 15 seconds, up to 240. On
- *  archived positions the pick keeps improving to there (docs/ab-levers.md). */
-export const BROWSER_SEARCH: Partial<MctsConfig> = { budget: 240, msCap: 15_000 };
+/** The browser's search: up to 240 rollouts in up to 10 seconds, shared between
+ *  the processor's cores (searchPool.ts), and fewer once the pick is settled. On
+ *  archived positions the pick keeps improving to 240 (docs/ab-levers.md). */
+export const BROWSER_SEARCH: Partial<MctsConfig> = { budget: 240, msCap: 10_000, settle: 0.012 };
 /** How long the browser waits for a search before falling back. Well
  *  above the search's own cap. */
-export const SEARCH_WATCHDOG_MS = 45_000;
+export const SEARCH_WATCHDOG_MS = 30_000;
 
 function envInt(name: string, dflt: number): number {
   try {
@@ -150,6 +153,9 @@ export interface MctsConfig {
   honest: boolean;
   /** Benches: return every rollout's value with the result. */
   keepValues?: boolean;
+  /** Stop early once no rival is expected to beat the leader by more than this
+   *  (win chance, 0..1). 0 or absent = always use the whole budget. */
+  settle?: number;
 }
 
 export function defaultConfig(): MctsConfig {
@@ -702,9 +708,76 @@ function passRecheck(
   return { pick: passMean - bestMean < eff ? best.a : null, passMean, bestMean, eff, pulls };
 }
 
+type Arm = { a: CommandAction; n: number; sum: number; sumsq: number; dead: boolean; vals: number[]; out: number };
+/** One imagined game: the k-th rollout of an arm. */
+export interface SearchJob { arm: number; k: number }
+/** What a helper needs to play jobs for a search set up elsewhere (plain JSON). */
+export interface SearchSetup { candidates: CommandAction[]; worlds: SystemId[]; refWeight: number; conf: MctsConfig }
+/** A job's outcome: the leaf value for the searching side, or null when the
+ *  engine refused the action (or the rollout crashed). */
+export interface JobResult { job: SearchJob; value: number | null; winner?: Side | null; endTM?: number }
+
+/** System → its probe card, for moving the sampled base's card about. */
+export function probeIdBySystem(G: GameState): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const [pid, p] of Object.entries(G.catalog.probes)) if (p?.systemId) m.set(p.systemId, pid);
+  return m;
+}
+
+/** Play one job on a clone. Same job, same answer, on whichever core it runs. */
+export function playSearchJob(G: GameState, side: Side, setup: SearchSetup, pidBySystem: Map<string, string>, job: SearchJob): JobResult {
+  const { conf, worlds, refWeight } = setup;
+  const a = setup.candidates[job.arm];
+  const c = cloneState(G, side);
+  // Pair worlds by the ARM's own pull count (common random numbers): every
+  // arm's k-th rollout plays the same sampled base, so arm means differ by
+  // action quality, not by which worlds the global pull order dealt them.
+  determinize(c, worlds[job.k % worlds.length], pidBySystem);
+  // SWR_MCTS_RESEED (#861, default OFF; `honest` below supersedes it). The clone
+  // carries the real game's dice state, so every pull of an arm in the SAME
+  // world replays byte-identical dice — and the heuristic rollout is
+  // deterministic given the dice. The Empire pre-reveal gets variety from its
+  // sampled base worlds; the Rebel (worlds = reality, one world) and the Empire
+  // post-reveal get NONE: n pulls of an arm are one rollout repeated n times. On
+  // #861's board every sabotage / infiltration reveal "lost 9 of 9" and pass won
+  // by 0.179 with a measured SE of exactly 0, so the noise floor in pick() saw
+  // certainty where there was a single sample, and the Rebel forfeited three
+  // assigned missions on turn 1.
+  //
+  // =1 derives the clone's dice from the arm's own pull index, so the k-th
+  // rollout of every arm still shares its dice (common random numbers hold)
+  // while successive pulls differ.
+  if (conf.honest) hideFuture(c, G.rng.state, job.k);
+  else if (envInt('SWR_MCTS_RESEED', 0) === 1) {
+    c.rng = { state: (Math.imul((G.rng.state ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(job.k + 1, 0x85ebca6b)) >>> 0 };
+  }
+  let ok = false;
+  searching = true;
+  try {
+    ok = a.kind === 'pass' ? phases.pass(c, side).ok : tryCommandAction(c, side, a);
+    if (ok) rollout(c, conf.horizonRounds);
+  } catch {
+    ok = false; // a rollout crash kills the arm, never the game
+  } finally {
+    searching = false;
+  }
+  if (!ok) return { job, value: null };
+  return { job, value: leafValue(c, side, refWeight), winner: c.winner ?? null, endTM: c.timeMarker };
+}
+
 /** SEARCH ONLY — no mutation of G beyond none (rollouts run on clones).
  *  Returns null when this isn't a searchable spot / nothing legal. */
 export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsConfig>): MctsSearchResult | null {
+  const s = prepareSearch(G, side, cfg);
+  if (!s) return null;
+  for (let job = s.next(); job; job = s.next()) s.add(playSearchJob(G, side, s.setup, s.pidBySystem, job));
+  return s.pick();
+}
+
+/** Set a search up: its options, its sampled bases, its settings. The caller then
+ *  asks for jobs (next), has them played anywhere, hands the results back (add)
+ *  and takes the answer (pick). One core or several, it is the same search. */
+export function prepareSearch(G: GameState, side: Side, cfg?: Partial<MctsConfig>): CommandSearch | null {
   if (searching) return null;
   if (G.isGameOver || G.phase !== 'Command' || G.currentPlayer !== side) return null;
   if (G.pendingChoice || G.pendingMission || G.pendingCombat) return null;
@@ -736,14 +809,11 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
   }
   // Nothing to search over — return the only option without burning rollouts.
   if (candidates.length === 1) {
-    return { chosen: candidates[0], trace: null };
+    return new CommandSearch(G, side, { candidates, worlds: [], refWeight: 1, conf }, null, new Map(), t0);
   }
 
   // Determinization pool: sampled base worlds (pre-reveal) or reality (post).
-  const pidBySystem = new Map<string, string>();
-  for (const [pid, p] of Object.entries(G.catalog.probes)) {
-    if (p?.systemId) pidBySystem.set(p.systemId, pid);
-  }
+  const pidBySystem = probeIdBySystem(G);
   let worlds: SystemId[];
   let refWeight = 1; // root mean belief weight — the leaf info term's scale
   if (G.rebelBaseRevealed || side === 'Rebel') {
@@ -774,80 +844,141 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
     }
   }
 
-  // UCB1 across root actions; each pull rolls one world (cycled round-robin so
-  // every action's mean averages over the same belief distribution).
-  // `sumsq` exists only so an arm can report its own measurement error to the
-  // pass guard below — a mean with no spread attached cannot say whether it
-  // beat the field or beat the dice.
-  const arms = candidates.map((a) => ({ a, n: 0, sum: 0, sumsq: 0, dead: false, vals: [] as number[] }));
-  const dbg = envDebug();
-  const dbgOutcomes = new Map<(typeof arms)[number], { win: number; loss: number; cut: number; endTM: number }>();
-  const totalBudget = Math.max(arms.length, conf.budget);
-  let pulls = 0;
-  for (let t = 0; t < totalBudget; t++) {
-    if (Date.now() - t0 > conf.msCap) break;
-    let arm = null as (typeof arms)[number] | null;
-    let bestU = -Infinity;
-    for (const x of arms) {
-      if (x.dead) continue;
-      const prior = priors ? RANKER_PRIOR_W * priors[arms.indexOf(x)] * Math.sqrt(pulls + 1) / (1 + x.n) : 0;
-      const u = x.n === 0
-        ? Infinity
-        : x.sum / x.n + conf.ucbC * Math.sqrt(Math.log(Math.max(2, pulls)) / x.n) + prior;
-      if (u > bestU) { bestU = u; arm = x; }
-    }
-    if (!arm) break;
+  return new CommandSearch(G, side, { candidates, worlds, refWeight, conf }, priors, pidBySystem, t0);
+}
 
-    const c = cloneState(G, side);
-    // Pair worlds by the ARM's own pull count (common random numbers): every
-    // arm's k-th rollout plays the same sampled base, so arm means differ by
-    // action quality, not by which worlds the global pull order dealt them.
-    determinize(c, worlds[arm.n % worlds.length], pidBySystem);
-    // SWR_MCTS_RESEED (#861, default OFF pending a screen). The clone carries
-    // the real game's dice state, so every pull of an arm in the SAME world
-    // replays byte-identical dice — and the heuristic rollout is deterministic
-    // given the dice. The Empire pre-reveal gets variety from its sampled base
-    // worlds; the Rebel (worlds = reality, one world) and the Empire post-reveal
-    // get NONE: n pulls of an arm are one rollout repeated n times. On #861's
-    // board every sabotage / infiltration reveal "lost 9 of 9" and pass won by
-    // 0.179 with a measured SE of exactly 0, so the noise floor above (z x SE)
-    // saw certainty where there was a single sample, and the Rebel forfeited
-    // three assigned missions on turn 1. With the dice varied the same arms
-    // lose 2-5 of 6-11 and the search reveals instead.
-    //
-    // =1 derives the clone's dice from the arm's own pull index, so the k-th
-    // rollout of every arm still shares its dice (common random numbers hold)
-    // while successive pulls differ. It touches EVERY single-world decision,
-    // so it stays off until a tournament screen says which way it moves wins.
-    if (conf.honest) hideFuture(c, G.rng.state, arm.n);
-    else if (envInt('SWR_MCTS_RESEED', 0) === 1) {
-      c.rng = { state: (Math.imul((G.rng.state ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(arm.n + 1, 0x85ebca6b)) >>> 0 };
-    }
-    let ok = false;
-    searching = true;
-    try {
-      ok = arm.a.kind === 'pass' ? phases.pass(c, side).ok : tryCommandAction(c, side, arm.a);
-      if (ok) rollout(c, conf.horizonRounds);
-    } catch {
-      ok = false; // a rollout crash kills the arm, never the game
-    } finally {
-      searching = false;
-    }
-    if (!ok) { arm.dead = true; continue; }
-    const lv = leafValue(c, side, refWeight);
-    arm.n++;
-    arm.sum += lv;
-    arm.sumsq += lv * lv;
-    if (conf.keepValues) arm.vals.push(lv);
-    pulls++;
-    if (dbg) {
-      const d = (dbgOutcomes.get(arm) ?? { win: 0, loss: 0, cut: 0, endTM: 0 });
-      if (c.winner === side) d.win++; else if (c.winner) d.loss++; else d.cut++;
-      d.endTM += c.timeMarker;
-      dbgOutcomes.set(arm, d);
+/** The stopping rule of a search (MctsConfig.settle), on its own so a bench can
+ *  replay it. `byVisits`: the answer is the most-tried arm, not the best mean, so
+ *  it is also settled once the `left` jobs cannot change which arm that is. */
+export function searchSettled(
+  arms: readonly { a?: { kind: string }; n: number; sum: number; sumsq: number; dead: boolean }[], eps: number, left: number, byVisits = false,
+): boolean {
+  const alive = arms.filter((x) => !x.dead);
+  if (alive.length === 0) return false;
+  if (byVisits && alive.length > 1) {
+    const [first, second] = [...alive].sort((x, y) => y.n - x.n);
+    if (first.n - second.n > left && first.a?.kind !== 'pass') return true;
+  }
+  if (alive.some((x) => x.n < SETTLE_MIN)) return false;
+  const mean = (x: { n: number; sum: number }) => x.sum / x.n;
+  const lead = alive.reduce((b, x) => ((byVisits ? x.n - b.n || mean(x) - mean(b) : mean(x) - mean(b)) > 0 ? x : b));
+  if (lead.a?.kind === 'pass') return false;
+  // A few rollouts that all came out alike are not certainty: blend in a spread
+  // of 0.2, worth SETTLE_MIN rollouts.
+  const varOfMean = (x: { n: number; sum: number; sumsq: number }) =>
+    (Math.max(0, x.sumsq - x.n * mean(x) ** 2) + SETTLE_MIN * 0.04) / (x.n + SETTLE_MIN) / x.n;
+  const lv = varOfMean(lead);
+  return alive.every((x) => {
+    if (x === lead) return true;
+    const sd = Math.sqrt(lv + varOfMean(x)), d = (mean(lead) - mean(x)) / sd;
+    // E[max(0, rival - leader)] for a normal difference.
+    return sd * (Math.exp(-d * d / 2) * 0.3989422804 - d * normalTail(d)) < eps;
+  });
+}
+const SETTLE_MIN = 6;
+/** P(Z > d) for a standard normal (Abramowitz & Stegun 7.1.26 on erfc). */
+function normalTail(d: number): number {
+  const x = Math.abs(d) / Math.SQRT2, t = 1 / (1 + 0.3275911 * x);
+  const tail = 0.5 * t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.exp(-x * x);
+  return d >= 0 ? tail : 1 - tail;
+}
+
+/** A Command decision being thought about. UCB1 across root actions; each pull
+ *  rolls one world (cycled round-robin so every action's mean averages over the
+ *  same belief distribution). Several jobs may be out at once: an arm with jobs
+ *  out counts as tried that often, so they spread over the field. */
+export class CommandSearch {
+  // `sumsq` exists only so an arm can report its own measurement error to the
+  // pass guard — a mean with no spread attached cannot say whether it beat the
+  // field or beat the dice.
+  private readonly arms: Arm[];
+  private readonly dbg = envDebug();
+  private readonly dbgOutcomes = new Map<Arm, { win: number; loss: number; cut: number; endTM: number }>();
+  private readonly totalBudget: number;
+  private pulls = 0;
+  /** Jobs handed out, refused ones included: the budget counts those too. */
+  private issued = 0;
+  private stopped: 'settled' | 'time' | null = null;
+  /** Cores that helped, for the trace. */
+  cores = 1;
+
+  constructor(
+    private readonly G: GameState, private readonly side: Side, readonly setup: SearchSetup,
+    private readonly priors: number[] | null, readonly pidBySystem: Map<string, string>, private readonly t0: number,
+  ) {
+    this.arms = setup.candidates.map((a) => ({ a, n: 0, sum: 0, sumsq: 0, dead: false, vals: [], out: 0 }));
+    this.totalBudget = Math.max(this.arms.length, setup.conf.budget);
+  }
+
+  /** Decided before its budget ran out (settled, or out of time). */
+  get over(): boolean { return this.stopped !== null; }
+
+  /** The next imagined game worth playing, or null when it is time to choose. */
+  next(): SearchJob | null {
+    const { conf } = this.setup;
+    if (this.arms.length < 2 || this.stopped || this.issued >= this.totalBudget) return null;
+    if (Date.now() - this.t0 > conf.msCap) { this.stopped = 'time'; return null; }
+    if (this.settled()) { this.stopped = 'settled'; return null; }
+    let arm = -1;
+    let bestU = -Infinity;
+    const tried = this.arms.reduce((n, x) => n + x.n + x.out, 0);
+    this.arms.forEach((x, i) => {
+      if (x.dead) return;
+      const n = x.n + x.out;
+      const prior = this.priors ? RANKER_PRIOR_W * this.priors[i] * Math.sqrt(tried + 1) / (1 + n) : 0;
+      const u = n === 0
+        ? Infinity
+        : (x.n > 0 ? x.sum / x.n : 0.5) + conf.ucbC * Math.sqrt(Math.log(Math.max(2, tried)) / n) + prior;
+      if (u > bestU) { bestU = u; arm = i; }
+    });
+    if (arm < 0) return null;
+    const x = this.arms[arm];
+    const k = x.n + x.out;
+    x.out++;
+    this.issued++;
+    return { arm, k };
+  }
+
+  /** A job's result. */
+  add(r: JobResult): void {
+    const x = this.arms[r.job.arm];
+    x.out = Math.max(0, x.out - 1);
+    if (x.dead) return;
+    if (r.value === null) { x.dead = true; return; }
+    x.n++;
+    x.sum += r.value;
+    x.sumsq += r.value * r.value;
+    if (this.setup.conf.keepValues) x.vals.push(r.value);
+    this.pulls++;
+    if (this.dbg) {
+      const d = this.dbgOutcomes.get(x) ?? { win: 0, loss: 0, cut: 0, endTM: 0 };
+      if (r.winner === this.side) d.win++; else if (r.winner) d.loss++; else d.cut++;
+      d.endTM += r.endTM ?? 0;
+      this.dbgOutcomes.set(x, d);
     }
   }
 
+  /** A job that will never come back (its helper died): play it again. */
+  lost(job: SearchJob): void {
+    const x = this.arms[job.arm];
+    x.out = Math.max(0, x.out - 1);
+    this.issued--;
+  }
+
+  /** Is more thinking unlikely to change the answer? For each rival, the win
+   *  chance expected to be lost by stopping now: how far it might really be
+   *  ahead, weighted by how likely that is, given the spread of its rollouts.
+   *  Never on a pass: passing ends the round, so it has to earn the full search. */
+  private settled(): boolean {
+    const eps = this.setup.conf.settle ?? 0;
+    return eps > 0 && searchSettled(this.arms, eps, this.totalBudget - this.issued, this.priors !== null && getRankerFinal() === 'visits');
+  }
+
+  /** The answer so far. */
+  pick(): MctsSearchResult | null {
+    const { G, side, arms, priors, pulls, t0, pidBySystem, dbg, dbgOutcomes } = this;
+    const { candidates, worlds, refWeight, conf } = this.setup;
+    if (candidates.length === 1) return { chosen: candidates[0], trace: null };
   if (dbg) {
     const rows = arms.filter((x) => x.n > 0).map((x) => {
       const d = dbgOutcomes.get(x) ?? { win: 0, loss: 0, cut: 0, endTM: 0 };
@@ -1081,6 +1212,7 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
       alts: alive.filter((x) => x.a !== chosen).slice(0, 5).map((x) => brief(x.a)),
       search: {
         pulls, worlds: worlds.length, ms: Date.now() - t0, heuristicRank: candidates.indexOf(chosen),
+        ...(this.cores > 1 ? { cores: this.cores } : {}), ...(this.stopped ? { stopped: this.stopped } : {}),
         ...(priors ? { rankerPrior: r3(priors[candidates.indexOf(chosen)] ?? 0), rankerTop: priors.indexOf(Math.max(...priors)) === candidates.indexOf(chosen) } : {}),
         ...(passGuard ? { passGuard: { gap: r3(passGuard.gap), se: r3(passGuard.se), eff: r3(passGuard.eff) } } : {}),
         ...(sat ? { saturated: true } : {}),
@@ -1088,4 +1220,5 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
       },
     },
   };
+  }
 }
