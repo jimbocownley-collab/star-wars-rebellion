@@ -3717,7 +3717,8 @@ export function setAssignmentPolicyOverride(side: Side, policy: ((G: GameState, 
 
 /** The rules' own line-up first, then variations on it: leave out each mission
  *  (its leader takes the next best job), or keep the last one or two leaders
- *  back to answer the opponent. */
+ *  back to answer the opponent. The Empire also tries one leader more than the
+ *  rules would send, and each card the rules left in hand as its first choice. */
 export function assignmentCandidates(G: GameState, side: Side): AssignmentPlan[] {
   const base = planAssignment(G, side);
   const out: AssignmentPlan[] = [];
@@ -3733,10 +3734,16 @@ export function assignmentCandidates(G: GameState, side: Side): AssignmentPlan[]
     add(planAssignment(G, side, new Set([e.missionId])));
     if (base.length > 1) add(base.filter((x) => x !== e));
   }
+  if (side === 'Empire') {
+    add(planAssignment(G, side, undefined, undefined, 1));
+    for (const m of new Set(G.empire.missionHand)) if (!base.some((e) => e.missionId === m)) add(planAssignment(G, side, undefined, m));
+  }
   return out;
 }
 
-function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): AssignmentPlan {
+/** `skip`: cards to leave in hand. `first`: a card to staff before any other.
+ *  `extra`: leaders to send beyond the usual Empire reserve. */
+function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>, first?: string, extra = 0): AssignmentPlan {
   const f = side === 'Rebel' ? G.rebel : G.empire;
   const hand = f.missionHand.filter((m) => !skip?.has(m));
   if (f.leaderPool.length === 0 || hand.length === 0) return [];
@@ -3924,7 +3931,7 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
     const available = (f.leaderPool as LeaderId[]).filter((lid) => !usedLeaders.has(lid));
     if (available.length === 0) break;
     // Empire reserve: stop if we'd leave fewer than EMPIRE_RESERVE_LEADERS in pool.
-    if (side === 'Empire' && f.leaderPool.length - usedLeaders.size <= empireReserveLeaders(f.leaderPool.length) + chaseReserve) break;
+    if (side === 'Empire' && f.leaderPool.length - usedLeaders.size <= empireReserveLeaders(f.leaderPool.length) + chaseReserve - extra) break;
     // REBEL STRIKE RESERVE (the alpha-strike prerequisite). Activating a system
     // needs a leader from the POOL, but the planner happily committed all 4 to
     // missions — measured leaderPool=0 / activate-actions=0 at Command, which
@@ -3935,13 +3942,14 @@ function planAssignment(G: GameState, side: Side, skip?: ReadonlySet<string>): A
     // is in reach, so we never idle a leader for nothing.
     if (side === 'Rebel' && rebelStrikeReserveWanted && f.leaderPool.length - usedLeaders.size <= 1) break;
     let best: Plan | null = null;
-    for (const missionId of hand) {
+    const forced = first !== undefined && planMap.length === 0;
+    for (const missionId of forced ? [first] : hand) {
       if (usedMissions.has(missionId)) continue;
       const p = computePlanForMission(missionId, available);
       if (!p) continue;
       if (!best || p.score > best.score) best = p;
     }
-    if (!best || best.score <= 0) break;
+    if (!best || (best.score <= 0 && !forced)) break;
     planMap.push({ missionId: best.missionId, leaderIds: best.leaderIds });
     usedMissions.add(best.missionId);
     for (const l of best.leaderIds) usedLeaders.add(l);
@@ -7308,6 +7316,9 @@ function stepOnceInner(G: GameState, side: Side): boolean {
       // Plan the full Assignment phase; execute one assignment per call.
       // Re-plans every call so the latest state (including action-card
       // recruits, leader captures, etc.) is reflected.
+      // Action cards first (SWR_EMPIRE_CARDS): the missions are then planned
+      // around the leaders and the knowledge that are left.
+      if (side === 'Empire' && playEmpireCard(G)) return true;
       const assignOverride = assignmentPolicyOverride[side];
       if (assignOverride) {
         try {
@@ -7316,9 +7327,6 @@ function stepOnceInner(G: GameState, side: Side): boolean {
           console.warn('[ai] assignment policy override threw; falling back', e);
         }
       }
-      // Action cards first (SWR_EMPIRE_CARDS): the missions are then planned
-      // around the leaders and the knowledge that are left.
-      if (side === 'Empire' && playEmpireCard(G)) return true;
       const plan = planAssignment(G, side);
       const f = side === 'Rebel' ? G.rebel : G.empire;
       for (const entry of plan) {

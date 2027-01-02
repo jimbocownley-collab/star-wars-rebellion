@@ -683,3 +683,27 @@ value that stays within it after two standard errors.
 Four real cores have not been measured. On a slow one-core machine the Rebel now
 gets about 105 rollouts a move, down from about 150, so its picks there are
 probably a little worse.
+
+## Thinking about the Empire's whole mission line-up (step 6b, 2 Jan 2027): no gain, off
+
+`scoreLineUps` / `searchAssignment` compare about 14 whole line-ups at the start of
+the Empire's Assignment: the rules' own, each mission left out, one or two leaders
+fewer, one more, and each card left in hand as the first choice. The Rebel's hand,
+face-down missions and objectives are re-dealt in every rollout (`hideRebelCards`);
+`test-empire-line-ups` proves the scores do not change when the real cards do.
+
+`scripts/line-up-gain.mjs`, 40 boards from games people played as the Rebel, 160
+rollouts a line-up, chosen on some and scored on the rest. 240 rollouts a decision,
+halving the field twice:
+
+| Boards | Gain a round, points of win chance |
+|---|---|
+| First 22 (settings chosen here) | +0.70 (se 0.35) |
+| 18 fresh | +0.12 (se 0.41) |
+
+Below the 0.5 set beforehand, so no whole games were run. The browser does not
+register it for the Empire.
+
+**Known leak, not changed here:** the per-turn Command search still plays against
+the opponent's real hand and face-down missions. Only the base is hidden.
+

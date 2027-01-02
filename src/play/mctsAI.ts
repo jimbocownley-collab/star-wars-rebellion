@@ -507,34 +507,88 @@ function hideFuture(c: GameState, liveState: number, k: number): void {
   }
 }
 
-/** Search the round's leader line-up: play each candidate line-up forward with
- *  the same luck and keep the rules' own unless another is clearly better.
- *  Rebel only: it assigns first, so nothing hidden has been committed yet. */
-export function searchAssignment(G: GameState, side: Side, cfg?: Partial<MctsConfig>): AssignmentPlan | null {
-  if (searching || side !== 'Rebel' || G.phase !== 'Assignment' || G.currentPlayer !== side) return null;
-  if (G.pendingChoice || G.isGameOver || (G.rebel.leadersOnMissions ?? []).length > 0) return null;
+/** Re-deal the Rebel cards the Empire cannot see: mission hand, face-down
+ *  missions and objectives. What it does know is kept: how many cards there are,
+ *  which leaders stand on which face-down card, and the four starting missions.
+ *  A face-down card is drawn from those its leaders could perform. Everything is
+ *  sorted before it is shuffled, so the real cards cannot colour the result. */
+export function hideRebelCards(c: GameState, k: number): void {
+  let s = (Math.imul(c.rng.state ^ 0x3c6ef372, 2654435761) + Math.imul(k + 1, 0x9e3779b1)) >>> 0;
+  const next = (n: number): number => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return Math.floor((s / 4294967296) * n);
+  };
+  const shuffle = <T>(a: T[]): T[] => {
+    for (let i = a.length - 1; i > 0; i--) { const j = next(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+  const f = c.rebel, slots = f.leadersOnMissions ?? [];
+  const held = [...f.missionHand, ...slots.map((m) => m.missionId)].sort();
+  const starting = held.filter((m) => c.catalog.missions[m]?.isStarting);
+  const pool = shuffle([...held.filter((m) => !c.catalog.missions[m]?.isStarting), ...f.missionDeck].sort());
+  const hand = [...starting, ...pool.splice(0, held.length - starting.length)];
+  f.missionDeck = pool;
+  for (const m of slots) {
+    const can = hand.filter((id) => {
+      const card = c.catalog.missions[id];
+      if (!card?.skill) return false;
+      const sk = phases.totalSkill(c, m.leaderIds, card.skill);
+      return sk.major + sk.minor >= card.skillCost;
+    });
+    m.missionId = (can.length > 0 ? can : hand)[next(can.length || hand.length)];
+    hand.splice(hand.indexOf(m.missionId), 1);
+  }
+  f.missionHand = hand;
+  const stage = (id: string): string => id.slice(-1);
+  const oh = f.objectiveHand ?? [], od = f.objectiveDeck ?? [];
+  for (const st of new Set(oh.map(stage))) {
+    const cards = shuffle([...oh, ...od].filter((id) => stage(id) === st).sort());
+    for (const list of [oh, od]) list.forEach((id, i) => { if (stage(id) === st) list[i] = cards.pop()!; });
+  }
+}
+
+/** Play one line-up forward once. The k-th game of every line-up shares its
+ *  imagined base, cards and dice. Null when the line-up is not legal. */
+function playLineUp(G: GameState, side: Side, plan: AssignmentPlan, k: number, conf: MctsConfig, at: ReturnType<typeof baseWorlds>, pids: Map<string, string>): number | null {
+  const c = cloneState(G, side);
+  if (side === 'Empire') determinize(c, at.worlds[k % at.worlds.length], pids);
+  hideFuture(c, G.rng.state, k);
+  if (side === 'Empire') hideRebelCards(c, k);
+  searching = true;
+  try {
+    if (!commitAssignment(c, side, plan)) return null;
+    rollout(c, conf.horizonRounds);
+  } catch { return null; } finally { searching = false; }
+  return leafValue(c, side, at.refWeight);
+}
+
+/** Every line-up worth trying with its scores, the rules' own first. */
+export function scoreLineUps(G: GameState, side: Side, cfg?: Partial<MctsConfig> & { per?: number }): Array<{ p: AssignmentPlan; vals: number[]; dead: boolean }> {
   const conf = { ...defaultConfig(), ...cfg };
-  const plans = assignmentCandidates(G, side).slice(0, 10);
-  if (plans.length < 2) return null;
-  const rows = plans.map((p) => ({ p, vals: [] as number[], dead: false }));
-  const t0 = Date.now();
-  const per = Math.max(6, Math.floor(conf.budget / plans.length));
-  for (let k = 0; k < per; k++) {
-    if (Date.now() - t0 > conf.msCap) break;
+  const rows = assignmentCandidates(G, side).slice(0, conf.topK * 2).map((p) => ({ p, vals: [] as number[], dead: false }));
+  if (rows.length < 2) return rows;
+  const at = side === 'Empire' ? baseWorlds(G, side, conf.maxDets) : { worlds: [], refWeight: 1 };
+  const pids = probeIdBySystem(G), t0 = Date.now();
+  const per = cfg?.per ?? Math.max(6, Math.floor(conf.budget / rows.length));
+  for (let k = 0; k < per && Date.now() - t0 <= conf.msCap; k++) {
     for (const r of rows) {
       if (r.dead) continue;
-      const c = cloneState(G, side);
-      hideFuture(c, G.rng.state, k);
-      searching = true;
-      try {
-        if (commitAssignment(c, side, r.p)) rollout(c, conf.horizonRounds);
-        else r.dead = true;
-      } catch { r.dead = true; } finally { searching = false; }
-      if (!r.dead) r.vals.push(leafValue(c, side));
+      const v = playLineUp(G, side, r.p, k, conf, at, pids);
+      if (v === null) r.dead = true; else r.vals.push(v);
     }
   }
+  return rows;
+}
+
+/** Search the round's leader line-up: play each candidate line-up forward with
+ *  the same luck and keep the rules' own unless another is clearly better. */
+export function searchAssignment(G: GameState, side: Side, cfg?: Partial<MctsConfig>): AssignmentPlan | null {
+  if (searching || G.phase !== 'Assignment' || G.currentPlayer !== side) return null;
+  const own = side === 'Rebel' ? G.rebel : G.empire;
+  if (G.pendingChoice || G.isGameOver || (own.leadersOnMissions ?? []).length > 0) return null;
+  const rows = scoreLineUps(G, side, cfg);
   const base = rows[0];
-  if (base.dead || base.vals.length < 2) return null;
+  if (rows.length < 2 || base.dead || base.vals.length < 2) return null;
   let best = base, bestGain = 0;
   for (const r of rows.slice(1)) {
     if (r.dead) continue;
@@ -774,6 +828,42 @@ export function searchMctsCommand(G: GameState, side: Side, cfg?: Partial<MctsCo
   return s.pick();
 }
 
+/** The bases a search imagines: sampled from what the Empire may suspect, or the
+ *  real one when the searching side knows it. `refWeight`: root mean belief. */
+function baseWorlds(G: GameState, side: Side, maxDets: number): { worlds: SystemId[]; refWeight: number } {
+  // Determinization pool: sampled base worlds (pre-reveal) or reality (post).
+  let worlds: SystemId[];
+  let refWeight = 1; // root mean belief weight — the leaf info term's scale
+  if (G.rebelBaseRevealed || side === 'Rebel') {
+    // Post-reveal everyone knows the base; the REBEL always does — its search
+    // needs no determinization at all (MCTS-Rebel), just reality.
+    worlds = [G.rebelBaseSystemId];
+    if (side === 'Rebel' && !G.rebelBaseRevealed) {
+      // Still normalize the leaf info term (surviving candidates are GOOD for
+      // the Rebel) by the same root-mean scale the Empire search uses, so the
+      // term's magnitude matches the belief weights computed at each leaf.
+      const pool = baseCandidates(G);
+      if (pool.length > 0) {
+        const rootW = beliefWeights(G, pool);
+        let wSum = 0; for (const sid of pool) wSum += rootW.get(sid) ?? 1;
+        refWeight = wSum / pool.length;
+      }
+    }
+  } else {
+    const pool = baseCandidates(G);
+    if (pool.length === 0) worlds = [G.rebelBaseSystemId];
+    else {
+      // Belief-weighted sample (without replacement): spend rollouts on the
+      // worlds a human would actually pick, not uniformly across the map.
+      const rootW = beliefWeights(G, pool);
+      worlds = sampleWorlds(pool, rootW, Math.max(1, maxDets));
+      let wSum = 0; for (const sid of pool) wSum += rootW.get(sid) ?? 1;
+      refWeight = pool.length ? wSum / pool.length : 1;
+    }
+  }
+  return { worlds, refWeight };
+}
+
 /** Set a search up: its options, its sampled bases, its settings. The caller then
  *  asks for jobs (next), has them played anywhere, hands the results back (add)
  *  and takes the answer (pick). One core or several, it is the same search. */
@@ -812,38 +902,8 @@ export function prepareSearch(G: GameState, side: Side, cfg?: Partial<MctsConfig
     return new CommandSearch(G, side, { candidates, worlds: [], refWeight: 1, conf }, null, new Map(), t0);
   }
 
-  // Determinization pool: sampled base worlds (pre-reveal) or reality (post).
   const pidBySystem = probeIdBySystem(G);
-  let worlds: SystemId[];
-  let refWeight = 1; // root mean belief weight — the leaf info term's scale
-  if (G.rebelBaseRevealed || side === 'Rebel') {
-    // Post-reveal everyone knows the base; the REBEL always does — its search
-    // needs no determinization at all (MCTS-Rebel), just reality.
-    worlds = [G.rebelBaseSystemId];
-    if (side === 'Rebel' && !G.rebelBaseRevealed) {
-      // Still normalize the leaf info term (surviving candidates are GOOD for
-      // the Rebel) by the same root-mean scale the Empire search uses, so the
-      // term's magnitude matches the belief weights computed at each leaf.
-      const pool = baseCandidates(G);
-      if (pool.length > 0) {
-        const rootW = beliefWeights(G, pool);
-        let wSum = 0; for (const sid of pool) wSum += rootW.get(sid) ?? 1;
-        refWeight = wSum / pool.length;
-      }
-    }
-  } else {
-    const pool = baseCandidates(G);
-    if (pool.length === 0) worlds = [G.rebelBaseSystemId];
-    else {
-      // Belief-weighted sample (without replacement): spend rollouts on the
-      // worlds a human would actually pick, not uniformly across the map.
-      const rootW = beliefWeights(G, pool);
-      worlds = sampleWorlds(pool, rootW, Math.max(1, conf.maxDets));
-      let wSum = 0; for (const sid of pool) wSum += rootW.get(sid) ?? 1;
-      refWeight = pool.length ? wSum / pool.length : 1;
-    }
-  }
-
+  const { worlds, refWeight } = baseWorlds(G, side, conf.maxDets);
   return new CommandSearch(G, side, { candidates, worlds, refWeight, conf }, priors, pidBySystem, t0);
 }
 
