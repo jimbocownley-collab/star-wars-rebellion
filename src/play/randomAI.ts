@@ -1448,7 +1448,7 @@ function missionSituationalAdjust(G: GameState, missionId: string, side: Side, a
     const choke = SABOTAGE_CLEAR_BUMP ? sabotageChokeWeight(G) : 0;
     const captureKinds = new Set(['capture-rebel-operative', 'collect-bounty', 'detained']);
     if (captureKinds.has(missionId) && empireHoldingCapture(G)) adj -= 10;
-    else if (PRISONERS && CAPTURE_MISSIONS.has(missionId)) adj += holdsPrisonerCard(G) ? 4 : -3;
+    else if (PRISONERS && CAPTURE_MISSIONS.has(missionId)) adj += holdsPrisonerCard(G) ? 4 : atAssignment ? -3 : 0; // once sent, a poor try still beats passing
     if (PRISONERS) {
       const v = findingCardValue(missionId, empireLiveBaseCandidates(G).length, G.rebelBaseRevealed);
       if (v !== null) adj += v - missionBaseValue(missionId, side);

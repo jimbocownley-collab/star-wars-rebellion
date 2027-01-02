@@ -607,3 +607,27 @@ The search test is far too small to see a gain of four points; it shows no harm.
 **Playing two versions against each other in one process:** each copy of the engine
 numbers new units from the same start, so give one copy's counters an offset
 (`reseedInstanceCounters`) or a few games end up with two units sharing an id.
+
+### Prisoners, search cards and sized moves (`SWR_PRISONERS`, `SWR_SEARCH_CARDS`, `SWR_STRONG_ODDS`, `SWR_SIZED_ATTACK`, 2027-01-01)
+
+| Lever | Default | Effect |
+|---|---|---|
+| `SWR_PRISONERS` | on | A capture is worth more with a prisoner card in hand and less without (when assigning). Both may get leaders in the same round. Interrogation Droid 15 and Homing Beacon 12 while many bases are possible (the fitted table had no Droid entry, so it sat at 5). Cards that "count all skill icons" need the card's own skill to be revealed. |
+| `SWR_PRISONER_FIRST` | 70 | Added to a prisoner card's Command score, so it is played before the Rebel can rescue. |
+| `SWR_SEARCH_CARDS` | 1 | Keep the cards that find the base at the hand limit while it is hidden, and aim Long-Range Probe at the likeliest suspect the army cannot land on. `2` keeps the cards only. |
+| `SWR_STRONG_ODDS` | 0.08 (0 = old) | `SWR_STRONG_LANDING` only on a suspect at least this likely to be the base. |
+| `SWR_SIZED_ATTACK` | on | Against Rebel ground with no ships, the one neighbour that beats it two to one, with no more troops than that. |
+
+Also, without a lever: Homing Beacon rules out every region but the one the Rebel
+had to name, as Interrogation Droid and a Local Rumors "yes" do.
+
+**What moved.** Prisoners used at least once 33% -> 64% (recorded people 60%). Lure of
+the Dark Side played once given a leader: 12% -> 82%; it had been going to leaders
+without diplomacy, whom the rules refuse. From round 2 of 300 games people played
+as the Rebel, a move of 12 or more units in 19-21% of rounds 2 to 4 -> 3-8%
+(recorded people about 5% a round).
+
+Screen, 12,000 fresh rules games with every mix switched on and off: prisoners
++4.7 (SE 1.0) at 70 and +1.7 at 25; search cards -0.8 (0.8); sizes -0.3 (0.8). From
+round 2 of games people played as the Rebel (401 boards, 4 seeds), no piece moved
+captures beyond noise.

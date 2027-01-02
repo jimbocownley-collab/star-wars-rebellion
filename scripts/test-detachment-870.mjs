@@ -30,6 +30,8 @@ if (!mode) {
   process.exit(fail ? 1 : 0);
 }
 
+// Pinned to the rules this test was written against (see docs/ab-levers.md, prisoners and sized moves).
+process.env.SWR_SIZED_ATTACK ??= '0';
 (await import('tsx/esm/api')).register();
 const setup = await import('../src/engine/setup.ts');
 const codec = await import('../src/engine/codec.ts');

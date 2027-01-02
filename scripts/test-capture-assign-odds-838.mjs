@@ -22,6 +22,8 @@ import { execFileSync } from 'node:child_process';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CHILD = process.env.CA_CHILD === '1';
 process.env.SWR_ASSIGN_ODDS = CHILD ? '0' : '1';
+// Pinned to the rules this test was written against (see docs/ab-levers.md, prisoners and sized moves).
+process.env.SWR_PRISONERS ??= '0';
 const { register } = await import('tsx/esm/api'); register();
 const setup = await import('../src/engine/setup.ts');
 const codec = await import('../src/engine/codec.ts');
