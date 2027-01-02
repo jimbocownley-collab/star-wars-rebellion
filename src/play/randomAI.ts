@@ -22,7 +22,7 @@
 import type { GameState, Side, LeaderId, SystemId } from '../engine/types';
 import * as phases from '../engine/phases';
 import * as combat from '../engine/combat';
-import { unitsAvailableInSupply } from '../engine/mechanics';
+import { publicRuledOut, unitsAvailableInSupply } from '../engine/mechanics';
 import { PROJECT_ONLY_UNIT_IDS } from '../engine/units';
 import { bestCinematicCards, pickBestCinematicPlay, rebelCanWipeEmpireGround } from '../engine/cinematicTactics';
 import { missionTargets, missionRevealIsPointless, baseCouldBeAt } from '../engine/missionTargets';
@@ -583,7 +583,7 @@ const HF_NARROW_GUARD: boolean = (() => {
  *  take it if Hidden Fleet empties it. */
 export function hiddenFleetWouldStripNarrowedBase(G: GameState): boolean {
   if (!HF_NARROW_GUARD || !G.rebelBaseSystemId || G.rebelBaseRevealed) return false;
-  if (rebelPublicBaseCandidates(G).length > 3) return false;
+  if (rebelSuspectCount(G) > 3) return false;
   return empireProximityToBase(G, 2) >= 2;
 }
 
@@ -654,7 +654,7 @@ export function knownBaseShouldFlee(G: GameState): boolean {
  *  ground close enough to take it, so ground must not leave the base. */
 export function strikeWouldStripKnownBase(G: GameState): boolean {
   if (!KNOWN_BASE_GUARD || !G.rebelBaseSystemId || G.rebelBaseRevealed) return false;
-  const n = rebelPublicBaseCandidates(G).length;
+  const n = rebelSuspectCount(G);
   if (n > 3) return false;
   return empireProximityToBase(G, 2) >= (n === 1 ? 1 : 2);
 }
@@ -755,9 +755,8 @@ const BASE_STRIP_GUARD: boolean = (() => {
  *  number of systems the Empire has NOT ruled out: 7+ candidates -> base
  *  captured by next round 28%; 4-6 -> 70%; 2-3 -> 69%; 1 -> 76%. So a base is
  *  EXPOSED once the public candidate set is <= SWR_BASE_FOUND_MAX (default 6).
- *  Public means the Empire's ruled-out map (empireSearchedRuledOut, which the
- *  board shows) plus systems that would already have revealed it; it never
- *  reads the Empire's probe hand directly. When exposed: the defensive
+ *  Public means what the Empire has occupied or been told (publicRuledOut) plus
+ *  systems that would already have revealed it, never its probe cards. When exposed: the defensive
  *  gradient runs, the "don't cluster near the hidden base" penalty stops (the
  *  secret it protects is mostly gone), and while an Imperial ground force is
  *  within two hops the offensive sortie that pulls the fleet mid-map is off. */
@@ -776,7 +775,7 @@ export function rebelPublicBaseCandidates(G: GameState): SystemId[] {
   // #850: a Long Range Probe "yes" names the base outright.
   if (KNOWN_BASE_GUARD && G.empireBaseConfirmed && G.empireBaseConfirmed === G.rebelBaseSystemId
       && !G.rebelBaseRevealed) return [G.empireBaseConfirmed];
-  const ruledOut = new Set(G.empireSearchedRuledOut ?? []);
+  const ruledOut = publicRuledOut(G);
   const universe = new Set<string>();
   for (const p of Object.values(G.catalog.probes)) if (p?.systemId) universe.add(p.systemId);
   const out: SystemId[] = [];
@@ -791,17 +790,25 @@ export function rebelPublicBaseCandidates(G: GameState): SystemId[] {
   return out;
 }
 
+/** How many systems the Empire can probably still suspect. Which probe cards it
+ *  holds is secret, but how many is not: each public suspect's card is in its hand
+ *  as often as any other undealt card. Exported for tests. */
+export function rebelSuspectCount(G: GameState): number {
+  const open = rebelPublicBaseCandidates(G).length, held = G.empire.probeHand?.length ?? 0, deck = G.probeDeck?.length ?? 0;
+  return open <= 1 || held + deck === 0 ? open : 1 + (open - 1) * deck / (held + deck);
+}
+
 const baseStatusMemo = new WeakMap<GameState, { key: string; exposed: boolean; threatened: boolean }>();
 function baseStatus(G: GameState): { exposed: boolean; threatened: boolean } {
   // Every engine rule-out is logged, so log length alone would do in play; the
   // ruled-out count is in the key too so a board edited without a log entry
   // (tests, analysis scripts) never reads a stale answer.
-  const key = `${G.timeMarker}:${G.turnLog?.length ?? 0}:${G.rebelBaseSystemId}:${G.rebelBaseRevealed}:${G.empireSearchedRuledOut?.length ?? 0}:${G.empireBaseConfirmed ?? ''}`;
+  const key = `${G.timeMarker}:${G.turnLog?.length ?? 0}:${G.rebelBaseSystemId}:${G.rebelBaseRevealed}:${G.empireRuledOutPublicly?.length ?? 0}:${G.empireSearchedRuledOut?.length ?? 0}:${G.empire.probeHand?.length ?? 0}:${G.empireBaseConfirmed ?? ''}`;
   const hit = baseStatusMemo.get(G);
   if (hit && hit.key === key) return hit;
   let exposed = false, threatened = false;
   if (G.rebelBaseSystemId && !G.rebelBaseRevealed) {
-    exposed = BASE_FOUND && rebelPublicBaseCandidates(G).length <= BASE_FOUND_MAX;
+    exposed = BASE_FOUND && rebelSuspectCount(G) <= BASE_FOUND_MAX;
     // A THREAT is ground that could take the base, not a garrison. At ">= 1
     // Imperial ground unit within one hop" this fired on 57% of the AI Rebel's
     // hidden-base turn starts in the human-Empire archive (29% for human
@@ -7024,7 +7031,7 @@ function stepOnceInner(G: GameState, side: Side): boolean {
   // the best ones are far from Imperial forces so verifying them costs turns.
   if (G.pendingChoice && G.pendingChoice.kind === 'InterrogationDroidDecoyPick' && G.pendingChoice.side === side) {
     const c = G.pendingChoice;
-    const ruledOut = new Set(G.empireSearchedRuledOut ?? []);
+    const ruledOut = publicRuledOut(G); // never what only its probe cards say
     const empireSystems = Object.keys(G.map.systems).filter((sid) =>
       G.map.systems[sid]?.units.some((u) => u.side === 'Empire'));
     const empireDists = empireSystems.map((es) => bfsDistances(G, es, 8));

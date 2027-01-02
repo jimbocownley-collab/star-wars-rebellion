@@ -2285,6 +2285,9 @@ export type GameState = {
   // have been revealed. Cleared & re-seeded with still-qualifying systems when
   // the base relocates. Not secret (these are systems ruled OUT).
   empireSearchedRuledOut?: SystemId[];
+  // The part of it both players know: what the Empire occupied, and what the Rebel
+  // had to answer. The rest comes from probe cards only the Empire has seen.
+  empireRuledOutPublicly?: SystemId[];
   // The base system a successful Long Range Probe answered "yes" for (#850).
   // RAW the base stays hidden, but both players now know where it is, so this
   // is public. Cleared when the base relocates.

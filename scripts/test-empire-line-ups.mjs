@@ -9,6 +9,7 @@ const { register } = await import('tsx/esm/api'); register();
 const { createGame } = await import('../src/engine/setup.ts');
 const AI = await import('../src/play/randomAI.ts');
 const M = await import('../src/play/mctsAI.ts');
+const { hideCards } = await import('../src/play/hiddenCards.ts');
 const j = (p) => JSON.parse(readFileSync(join(ROOT, 'assets', p), 'utf8'));
 const data = { systems: j('systems.json'), adjacency: j('adjacency.json'), leaders: j('leaders.json'), actions: j('actions.json'), missions: j('missions.json'), objectives: j('objectives.json'), tactics: j('tactics.json'), probes: j('probes.json') };
 let pass = 0, fail = 0;
@@ -37,7 +38,7 @@ console.log('[ re-dealing the hidden Rebel cards ]');
   let bags = 0, sizes = 0, starts = 0, leaders = 0, able = 0, n = 0, real = 0, slots = 0;
   const seen = new Set();
   for (const G of boards) for (let k = 0; k < 25; k++) {
-    const c = copy(G); M.hideRebelCards(c, k); n++;
+    const c = copy(G); hideCards(c, 'Empire', k, 7); n++;
     bags += bag(c.rebel) === bag(G.rebel) && objBag(c.rebel) === objBag(G.rebel);
     sizes += c.rebel.missionHand.length === G.rebel.missionHand.length && c.rebel.missionDeck.length === G.rebel.missionDeck.length
       && (c.rebel.objectiveDeck ?? []).map((o) => o.slice(-1)).join() === (G.rebel.objectiveDeck ?? []).map((o) => o.slice(-1)).join();

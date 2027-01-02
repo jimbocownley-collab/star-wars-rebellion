@@ -61,8 +61,11 @@ console.log('[ the reporter\'s board ]');
 {
   const G = board();
   check('the base is hidden at Endor', G.rebelBaseSystemId === 'endor' && !G.rebelBaseRevealed);
-  const c = ai.rebelPublicBaseCandidates(G).sort();
+  const held = new Set(G.empire.probeHand.map((p) => G.catalog.probes[p].systemId));
+  const c = ai.rebelPublicBaseCandidates(G).filter((s) => !held.has(s)).sort();
   check('the Empire has narrowed it to Dantooine and Endor', c.join(',') === 'dantooine,endor', c.join(','));
+  // Its probe cards are secret; that it holds so many of them is not.
+  check('the Rebel can tell about that many are left from how many cards the Empire holds', ai.rebelSuspectCount(G) <= 3, String(ai.rebelSuspectCount(G)));
   check('the 17 that moved are back in the base beside the trooper that stayed (18; 9 ground)', G.map.rebelBaseSpace.units.length === 18
     && G.map.rebelBaseSpace.units.filter((u) => G.catalog.unitTypes[u.typeId]?.theater === 'ground').length === 9,
     `${G.map.rebelBaseSpace.units.length} units`);

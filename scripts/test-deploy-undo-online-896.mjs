@@ -66,6 +66,7 @@ const fingerprint = (G) => {
   // already knows (its own probe cards, its own garrisons) whenever the board
   // is re-checked; a re-check is not a change to the position.
   delete c.empireSearchedRuledOut;
+  delete c.empireRuledOutPublicly;
   return JSON.stringify(c);
 };
 const unitsOf = (G, side) => {

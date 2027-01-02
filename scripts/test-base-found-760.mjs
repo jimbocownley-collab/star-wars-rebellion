@@ -66,7 +66,10 @@ console.log('[ Aaron\'s board: turn 7, base at Endor, Imperial stack at Bespin ]
 if (!existsSync(AARON)) console.log('  (skip) reporter log absent on this machine');
 else {
   const G = aaronBoard();
-  check('the Empire had narrowed the base to 3 public candidates', AI.rebelPublicBaseCandidates(G).length === 3, AI.rebelPublicBaseCandidates(G).join(','));
+  const held = new Set(G.empire.probeHand.map((p) => G.catalog.probes[p].systemId));
+  const left = AI.rebelPublicBaseCandidates(G).filter((s) => !held.has(s));
+  check('the Empire had narrowed the base to 3 candidates', left.length === 3, left.join(','));
+  check('the Rebel can tell it is down to a handful from how many probe cards the Empire holds', AI.rebelSuspectCount(G) <= 4, String(AI.rebelSuspectCount(G)));
   check('so the base counts as EXPOSED', AI.rebelBaseExposed(G) === true);
   check('and THREATENED (Imperial ground next to Endor)', AI.rebelBaseThreatened(G) === true);
   check('control: with both levers off it is not treated as exposed', legacy.exposed === false, JSON.stringify(legacy));

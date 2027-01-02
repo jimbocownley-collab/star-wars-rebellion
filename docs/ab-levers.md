@@ -689,7 +689,7 @@ probably a little worse.
 `scoreLineUps` / `searchAssignment` compare about 14 whole line-ups at the start of
 the Empire's Assignment: the rules' own, each mission left out, one or two leaders
 fewer, one more, and each card left in hand as the first choice. The Rebel's hand,
-face-down missions and objectives are re-dealt in every rollout (`hideRebelCards`);
+face-down missions and objectives are re-dealt in every rollout (`hiddenCards.ts`);
 `test-empire-line-ups` proves the scores do not change when the real cards do.
 
 `scripts/line-up-gain.mjs`, 40 boards from games people played as the Rebel, 160
@@ -704,6 +704,35 @@ halving the field twice:
 Below the 0.5 set beforehand, so no whole games were run. The browser does not
 register it for the Empire.
 
-**Known leak, not changed here:** the per-turn Command search still plays against
-the opponent's real hand and face-down missions. Only the base is hidden.
+## No peeking (step 7, 2 Jan 2027): on
+
+Rollouts ran on copies of the real board, so the search played against the other
+side's real hand, face-down missions, objectives and action cards, with the real
+order of every deck. The Rebel's search also saw the Empire's probe cards.
+
+| Lever | Default | What it does |
+|---|---|---|
+| `SWR_FAIR_CARDS` | on (`=0` old) | Every rollout re-deals what the searching side cannot see (`hiddenCards.ts`). Kept: how many cards there are, the starting missions, cards seen coming back to hand, which leaders stand on which face-down card, and for the Rebel what Infiltration showed it. The k-th rollout of every option shares its deal. |
+
+**Two instant Rebel rules peeked as well.** The ruled-out map
+(`empireSearchedRuledOut`) includes worlds only the Empire's probe cards rule out.
+`empireRuledOutPublicly` / `publicRuledOut` is the part both players know. The
+Interrogation Droid decoys use that, and the near-found-base guards (#760, #817,
+#850) use `rebelSuspectCount`: the public suspects, scaled by the share of probe
+cards still in the deck. How many the Empire holds is public. Over 60 AI games it
+says 12.0 at round 4 (truth 11.8), 5.2 at round 6 (4.7) and 2.9 at round 8 (2.8).
+
+**Proof:** `test-no-peeking` plays whole games and swaps every secret at each
+decision, including where the base is; `redact.ts` confirms the two boards look the
+same. The search chose the same on 76 of 76 and the rules on 1,239 of 1,239. With
+`SWR_FAIR_CARDS=0` the search differs on 66 of the 76.
+
+**Cost**, 80 matched thinking games each (24 rollouts, horizon 2, base game):
+
+| Wins | Peeking | Fair |
+|---|---|---|
+| Empire, against the original Rebel | 42 | 42 |
+| Rebel, against the fair Empire | 40 | 33 (20 lost, 13 gained, p = 0.30) |
+
+Online, `redact.ts` still sends the Rebel the whole ruled-out map. Not changed here.
 

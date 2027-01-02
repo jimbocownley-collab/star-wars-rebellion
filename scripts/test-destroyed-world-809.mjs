@@ -47,7 +47,7 @@ function board() {
 // Child mode: one full search with the caller's settings.
 if (process.argv[2] === '--search') {
   AI.seedAI(1); mcts.seedMCTS?.(1);
-  const r = mcts.searchMctsCommand(board(), 'Empire');
+  const r = mcts.searchMctsCommand(board(), 'Empire', { budget: mcts.BROWSER_SEARCH.budget, msCap: 1e9 });
   console.log(`SEARCH ${r ? `${r.chosen.kind}:${r.chosen.targetSystemId ?? r.chosen.missionId ?? ''}` : 'none'}`);
   process.exit(0);
 }

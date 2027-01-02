@@ -40,6 +40,7 @@ import { rankCandidates, rankerPriors, RANKER_PRIOR_W, RANKER_TOPK, getRankerFin
 import { evaluate, leafEvaluate } from './boardEval';
 import { rebelPlanValue } from './objectivePlan';
 import { BASE_ODDS, baseWeights, neverTheBase } from './empireReach';
+import { hideCards, publicBoard } from './hiddenCards';
 
 type CommandAction = ReturnType<typeof bestCommandAction>[number];
 
@@ -151,6 +152,8 @@ export interface MctsConfig {
   /** Fresh dice and unseen-card order for every rollout. Without it a rollout
    *  rolls the REAL upcoming dice, so the search knows which missions succeed. */
   honest: boolean;
+  /** SWR_FAIR_CARDS: imagined games never use a card this side cannot see. */
+  fair: boolean;
   /** Benches: return every rollout's value with the result. */
   keepValues?: boolean;
   /** Stop early once no rival is expected to beat the leader by more than this
@@ -172,6 +175,7 @@ export function defaultConfig(): MctsConfig {
     ucbC: 0.7,
     msCap: envInt('SWR_MCTS_MS', 8000),
     honest: envInt('SWR_MCTS_HONEST', 1) === 1,
+    fair: envInt('SWR_FAIR_CARDS', 1) === 1,
   };
 }
 
@@ -486,9 +490,11 @@ function determinize(c: GameState, sampled: SystemId, pidBySystem: Map<string, s
 /** Replace what the player cannot know about the future: the dice to come, and
  *  the order of the undrawn mission and objective cards (objectives stay in
  *  stage order). `k` is the rollout index, so the k-th rollout of every option
- *  shares its luck and options are compared like for like. */
-function hideFuture(c: GameState, liveState: number, k: number): void {
+ *  shares its luck and options are compared like for like. `fair`: hide the
+ *  other side's cards and every deck too (hiddenCards.ts). */
+function hideFuture(c: GameState, side: Side, liveState: number, k: number, fair: boolean): void {
   c.rng = { state: (Math.imul((liveState ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(k + 1, 0x85ebca6b)) >>> 0 };
+  if (fair) { hideCards(c, side, k, liveState); return; }
   let s = (c.rng.state ^ 0x51ed270b) >>> 0;
   const next = (n: number): number => {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
@@ -507,53 +513,12 @@ function hideFuture(c: GameState, liveState: number, k: number): void {
   }
 }
 
-/** Re-deal the Rebel cards the Empire cannot see: mission hand, face-down
- *  missions and objectives. What it does know is kept: how many cards there are,
- *  which leaders stand on which face-down card, and the four starting missions.
- *  A face-down card is drawn from those its leaders could perform. Everything is
- *  sorted before it is shuffled, so the real cards cannot colour the result. */
-export function hideRebelCards(c: GameState, k: number): void {
-  let s = (Math.imul(c.rng.state ^ 0x3c6ef372, 2654435761) + Math.imul(k + 1, 0x9e3779b1)) >>> 0;
-  const next = (n: number): number => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return Math.floor((s / 4294967296) * n);
-  };
-  const shuffle = <T>(a: T[]): T[] => {
-    for (let i = a.length - 1; i > 0; i--) { const j = next(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
-    return a;
-  };
-  const f = c.rebel, slots = f.leadersOnMissions ?? [];
-  const held = [...f.missionHand, ...slots.map((m) => m.missionId)].sort();
-  const starting = held.filter((m) => c.catalog.missions[m]?.isStarting);
-  const pool = shuffle([...held.filter((m) => !c.catalog.missions[m]?.isStarting), ...f.missionDeck].sort());
-  const hand = [...starting, ...pool.splice(0, held.length - starting.length)];
-  f.missionDeck = pool;
-  for (const m of slots) {
-    const can = hand.filter((id) => {
-      const card = c.catalog.missions[id];
-      if (!card?.skill) return false;
-      const sk = phases.totalSkill(c, m.leaderIds, card.skill);
-      return sk.major + sk.minor >= card.skillCost;
-    });
-    m.missionId = (can.length > 0 ? can : hand)[next(can.length || hand.length)];
-    hand.splice(hand.indexOf(m.missionId), 1);
-  }
-  f.missionHand = hand;
-  const stage = (id: string): string => id.slice(-1);
-  const oh = f.objectiveHand ?? [], od = f.objectiveDeck ?? [];
-  for (const st of new Set(oh.map(stage))) {
-    const cards = shuffle([...oh, ...od].filter((id) => stage(id) === st).sort());
-    for (const list of [oh, od]) list.forEach((id, i) => { if (stage(id) === st) list[i] = cards.pop()!; });
-  }
-}
-
 /** Play one line-up forward once. The k-th game of every line-up shares its
  *  imagined base, cards and dice. Null when the line-up is not legal. */
 function playLineUp(G: GameState, side: Side, plan: AssignmentPlan, k: number, conf: MctsConfig, at: ReturnType<typeof baseWorlds>, pids: Map<string, string>): number | null {
   const c = cloneState(G, side);
   if (side === 'Empire') determinize(c, at.worlds[k % at.worlds.length], pids);
-  hideFuture(c, G.rng.state, k);
-  if (side === 'Empire') hideRebelCards(c, k);
+  hideFuture(c, side, G.rng.state, k, true);
   searching = true;
   try {
     if (!commitAssignment(c, side, plan)) return null;
@@ -801,7 +766,7 @@ export function playSearchJob(G: GameState, side: Side, setup: SearchSetup, pidB
   // =1 derives the clone's dice from the arm's own pull index, so the k-th
   // rollout of every arm still shares its dice (common random numbers hold)
   // while successive pulls differ.
-  if (conf.honest) hideFuture(c, G.rng.state, job.k);
+  if (conf.honest) hideFuture(c, side, G.rng.state, job.k, conf.fair);
   else if (envInt('SWR_MCTS_RESEED', 0) === 1) {
     c.rng = { state: (Math.imul((G.rng.state ^ 0x9e3779b9) >>> 0, 2654435761) + Math.imul(job.k + 1, 0x85ebca6b)) >>> 0 };
   }
@@ -903,7 +868,7 @@ export function prepareSearch(G: GameState, side: Side, cfg?: Partial<MctsConfig
   }
 
   const pidBySystem = probeIdBySystem(G);
-  const { worlds, refWeight } = baseWorlds(G, side, conf.maxDets);
+  const { worlds, refWeight } = baseWorlds(conf.fair ? publicBoard(G, side) : G, side, conf.maxDets);
   return new CommandSearch(G, side, { candidates, worlds, refWeight, conf }, priors, pidBySystem, t0);
 }
 

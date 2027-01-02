@@ -3225,9 +3225,7 @@ export function resolveHomingBeaconPlace(G: GameState, leaderId: string, systemI
   // The Rebel had to answer with the base's region, so every system outside it
   // is ruled out, as with Interrogation Droid and a Local Rumors "yes".
   if (baseDef && !G.rebelBaseRevealed) {
-    const ruledOut = new Set(G.empireSearchedRuledOut ?? []);
-    for (const def of Object.values(G.catalog.systems)) if (def.region !== baseDef.region) ruledOut.add(def.id);
-    G.empireSearchedRuledOut = [...ruledOut];
+    M.ruleOutPublicly(G, Object.values(G.catalog.systems).filter((def) => def.region !== baseDef.region).map((def) => def.id));
   }
   G.pendingChoice = undefined;
   resumeMissionAfterChoice(G);
@@ -5291,11 +5289,7 @@ export function resolveInterrogationDroidDecoyPick(G: GameState, systemIds: Syst
   // base is one of these three, so everything else is eliminated (shown as
   // yellow searched-X). Mirrors Long Range Probe's behaviour.
   const named = new Set(shuffled);
-  if (!G.empireSearchedRuledOut) G.empireSearchedRuledOut = [];
-  for (const sid of Object.keys(G.map.systems)) {
-    if (sid === 'rebel-base-space' || named.has(sid)) continue;
-    if (!G.empireSearchedRuledOut.includes(sid)) G.empireSearchedRuledOut.push(sid);
-  }
+  M.ruleOutPublicly(G, Object.keys(G.map.systems).filter((sid) => sid !== 'rebel-base-space' && !named.has(sid)));
   const names = shuffled.map((sid) => G.catalog.systems[sid]?.name ?? sid).join(', ');
   pushNotice(G, `interrogation-droid-t${G.timeMarker}`, 'Interrogation Droid',
     `The Rebel base is one of these three systems: ${names}. Every other system has been ruled out on the map.`,
@@ -8604,15 +8598,14 @@ function applyAssignmentActionCardEffect(
       let ruledOut = 0;
       // A "yes" eliminates every system OUTSIDE it, as Interrogation Droid does.
       if (region != null && !G.rebelBaseRevealed) {
-        if (!G.empireSearchedRuledOut) G.empireSearchedRuledOut = [];
-        const set = new Set(G.empireSearchedRuledOut);
+        const out: string[] = [];
         for (const [sid, def] of Object.entries(G.catalog.systems)) {
           if ((def.region === region) !== sameRegion && sid !== 'rebel-base-space' && sid !== G.rebelBaseSystemId) {
-            set.add(sid);
+            out.push(sid);
             ruledOut++;
           }
         }
-        G.empireSearchedRuledOut = [...set];
+        M.ruleOutPublicly(G, out);
       }
       // Surface the result — the reporter played it and got no feedback (#95).
       const sysName = sysDef?.name ?? systemId;

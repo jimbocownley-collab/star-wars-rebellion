@@ -173,13 +173,13 @@ export function recomputeGameEnd(G: GameState): void {
 export function recordEmpireSearched(G: GameState, affected?: SystemId[]): void {
   if (G.rebelBaseRevealed) return; // moot once revealed
   if (!G.empireSearchedRuledOut) G.empireSearchedRuledOut = [];
-  const set = new Set(G.empireSearchedRuledOut);
+  const set = new Set(G.empireSearchedRuledOut), known = publicRuledOut(G);
   const ids = affected ?? Object.keys(G.map.systems);
   for (const id of ids) {
     if (id === 'rebel-base-space' || id === G.rebelBaseSystemId) continue;
     const ss = G.map.systems[id];
     if (!ss) continue;
-    if (ss.subjugated || ss.loyalty === 'imperial') set.add(id);
+    if (ss.subjugated || ss.loyalty === 'imperial') { set.add(id); known.add(id); }
     // Imperial GROUND standing here is the reveal condition too
     // (recomputeRebelBaseReveal), and it is the only one a REMOTE system can
     // meet: remote systems never take a subjugation marker (rr p.12), so a
@@ -187,7 +187,7 @@ export function recordEmpireSearched(G: GameState, affected?: SystemId[]): void 
     // searched world looked unknown again, and the AI walked its army straight
     // back into it — Yavin, Dathomir, Yavin, Dathomir — while the base sat
     // unvisited elsewhere (#806).
-    else if (hasGroundOf(G, 'Empire', id)) set.add(id);
+    else if (hasGroundOf(G, 'Empire', id)) { set.add(id); known.add(id); }
   }
   // A probe card the Empire HOLDS names a system that cannot be the base — the
   // base's own card sits under the "Location" space, so anything in the Empire's
@@ -206,6 +206,27 @@ export function recordEmpireSearched(G: GameState, affected?: SystemId[]): void 
     if (sid && sid !== G.rebelBaseSystemId && G.map.systems[sid]) set.add(sid);
   }
   G.empireSearchedRuledOut = [...set];
+  G.empireRuledOutPublicly = [...known];
+}
+
+/** Ruled out as the base in front of both players, as opposed to by a probe card
+ *  only the Empire has seen. In a game saved before this was tracked, a system
+ *  whose probe card the Empire holds counts only if it is held right now. */
+export function publicRuledOut(G: GameState): Set<SystemId> {
+  if (G.empireRuledOutPublicly) return new Set(G.empireRuledOutPublicly);
+  const cards = new Set((G.empire?.probeHand ?? []).map((pid) => G.catalog.probes[pid]?.systemId));
+  return new Set((G.empireSearchedRuledOut ?? []).filter((id) => {
+    const ss = G.map.systems[id];
+    return !cards.has(id) || !!ss && (ss.subjugated || ss.loyalty === 'imperial' || hasGroundOf(G, 'Empire', id));
+  }));
+}
+
+/** The Rebel had to answer a question about the base: rule these systems out. */
+export function ruleOutPublicly(G: GameState, ids: Iterable<SystemId>): void {
+  const known = publicRuledOut(G), set = new Set(G.empireSearchedRuledOut ?? []);
+  for (const id of ids) { set.add(id); known.add(id); }
+  G.empireSearchedRuledOut = [...set];
+  G.empireRuledOutPublicly = [...known];
 }
 
 /** Re-seed the searched-ruled-out set when the base relocates: prior searches
@@ -214,12 +235,13 @@ export function recordEmpireSearched(G: GameState, affected?: SystemId[]): void 
  *  under Empire ground or Imperial control). */
 export function resetEmpireSearchedForBaseMove(G: GameState): void {
   G.empireSearchedRuledOut = [];
+  G.empireRuledOutPublicly = [];
   // A Long Range Probe "yes" named the OLD location (#850).
   delete G.empireBaseConfirmed;
   // RR p.11: a new base cannot go where there are Imperial units of any kind, so
   // a world with only ships over it when the base moved is ruled out as well.
   for (const [id, ss] of Object.entries(G.map.systems)) {
-    if (id !== G.rebelBaseSystemId && id !== 'rebel-base-space' && ss.units.some((u) => u.side === 'Empire')) G.empireSearchedRuledOut.push(id);
+    if (id !== G.rebelBaseSystemId && id !== 'rebel-base-space' && ss.units.some((u) => u.side === 'Empire')) ruleOutPublicly(G, [id]);
   }
   recordEmpireSearched(G);
 }

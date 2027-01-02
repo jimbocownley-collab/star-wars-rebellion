@@ -571,8 +571,7 @@ const longRangeProbe: EffectHandler = (G, ctx) => {
       'Empire');
   } else {
     // Rule it out — same knowledge as a "no" probe card. Shows as a yellow X.
-    if (!G.empireSearchedRuledOut) G.empireSearchedRuledOut = [];
-    if (!G.empireSearchedRuledOut.includes(sysId)) G.empireSearchedRuledOut.push(sysId);
+    M.ruleOutPublicly(G, [sysId]);
     pushNotice(G, `lrp-${sysId}-t${G.timeMarker}`, 'Long-Range Probe',
       `The Rebel base is NOT at ${sysName}. Marked as ruled out on the map.`,
       'Empire');
